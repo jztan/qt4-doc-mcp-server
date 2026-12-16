@@ -10,14 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 import logging
-from typing import Any, List, Tuple
+from typing import List, Tuple
 
-try:
-    from bs4 import BeautifulSoup as _BeautifulSoup
-except Exception:
-    BeautifulSoup: Any = None
-else:
-    BeautifulSoup = _BeautifulSoup
+from bs4 import BeautifulSoup
 
 from .errors import DocumentationError
 from .fetcher import html_to_markdown_path
@@ -91,15 +86,6 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
     Returns (title, headings_text, body_text).
     Headings are concatenated h1-h6 tags; body is all other text.
     """
-    if BeautifulSoup is None:
-        # Fallback: simple title extraction
-        title = ""
-        start = html.lower().find("<title>")
-        end = html.lower().find("</title>")
-        if start != -1 and end != -1 and end > start:
-            title = html[start + 7 : end].strip()
-        return title, "", ""
-
     soup = BeautifulSoup(html, "lxml" if "lxml" else "html.parser")
 
     # Remove navigation and chrome (same as convert.py).  Qt 5/6 wrap the
@@ -125,9 +111,6 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
         or soup.body
         or soup
     )
-
-    if main is None:
-        return title, "", ""
 
     # Extract headings (h1-h6)
     headings = []

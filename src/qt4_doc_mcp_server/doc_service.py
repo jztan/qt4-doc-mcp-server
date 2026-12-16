@@ -57,9 +57,6 @@ def get_markdown_for_path(
     except Exception as exc:
         raise ParseError(f"Failed to extract content from {document_path}") from exc
 
-    if main is None:
-        raise ParseError(f"Unable to identify main content block in {document_path}")
-
     try:
         full_links = normalize_links(main, document_path)
     except Exception as exc:

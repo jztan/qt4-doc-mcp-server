@@ -12,8 +12,6 @@ from qt4_doc_mcp_server.cli import warm_md_main
 from qt4_doc_mcp_server.config import markdown_cache_complete_path
 from qt4_doc_mcp_server.tools import configure_from_settings, read_documentation
 
-pytest.importorskip("bs4")
-
 
 @pytest.fixture()
 def sample_settings(tmp_path: Path) -> Settings:

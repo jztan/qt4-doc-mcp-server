@@ -21,8 +21,6 @@ from qt4_doc_mcp_server.search import (
 from qt4_doc_mcp_server.tools import configure_from_settings, search_documentation
 from qt4_doc_mcp_server.search_cli import search_cli_main
 
-pytest.importorskip("bs4")
-
 
 @pytest.fixture()
 def sample_docs(tmp_path: Path) -> Path:
