@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each once, instead of every link of the page with every part. A part of a
   large class page (QWidget) shrinks from about 129,000 to about 40,000
   characters
+- `read_documentation` with `section_only` converts only the section to
+  Markdown, not the whole page: reading one member of Qt 6's QWidget takes
+  about 0.5 s instead of 1 s
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page
   when the fragment is not on it: a `FragmentNotFound` error says so

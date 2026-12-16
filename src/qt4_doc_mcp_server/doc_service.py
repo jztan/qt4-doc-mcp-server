@@ -71,27 +71,28 @@ def get_markdown_for_path(
     except Exception as exc:
         raise ParseError(f"Failed to normalize links for {document_path}") from exc
 
-    try:
-        full_markdown = to_markdown(main)
-    except Exception as exc:
-        raise ParseError(f"Failed to convert HTML to Markdown for {document_path}") from exc
-
-    full_doc = CachedDoc(
-        path=document_path,
-        title=title,
-        markdown=full_markdown,
-        links=full_links,
-        attribution=ATTRIBUTION,
-    )
-
-    if cache_enabled:
-        md_store_write(cache_dir, document_path, full_doc)
-        if md_lru:
-            md_lru.put(document_path, full_doc)
-
     if fragment is None or not section_only:
+        try:
+            full_markdown = to_markdown(main)
+        except Exception as exc:
+            raise ParseError(f"Failed to convert HTML to Markdown for {document_path}") from exc
+
+        full_doc = CachedDoc(
+            path=document_path,
+            title=title,
+            markdown=full_markdown,
+            links=full_links,
+            attribution=ATTRIBUTION,
+        )
+
+        if cache_enabled:
+            md_store_write(cache_dir, document_path, full_doc)
+            if md_lru:
+                md_lru.put(document_path, full_doc)
         return full_doc
 
+    # A section read converts only the section: the whole page's Markdown
+    # (over half the time of a large class page) would go unused.
     try:
         fragment_root = slice_fragment(soup, main, fragment, section_only=True)
     except Exception as exc:
