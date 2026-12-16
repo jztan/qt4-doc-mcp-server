@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+import os
 import re
 import sqlite3
 import logging
@@ -125,6 +126,12 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
     return title, headings_text, body_text
 
 
+def _remove_db_files(db_path: Path) -> None:
+    """Remove an SQLite database with its rollback journal, WAL and shared-memory files."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+
+
 def build_index(
     db_path: Path,
     docs_base: Path | None,
@@ -139,6 +146,10 @@ def build_index(
 
     Returns:
         dict with stats: indexed, skipped, errors
+
+    The index is built in a temporary file next to db_path and moved into
+    place when complete, so the current index stays usable during the build
+    and is kept if the build fails.
     """
     if docs_base is None or not docs_base.exists() or not docs_base.is_dir():
         raise IndexError(f"Documentation base directory not found: {docs_base}")
@@ -151,20 +162,19 @@ def build_index(
     logger.info(f"Building index from {len(html_files)} HTML files")
 
     stats = {"indexed": 0, "skipped": 0, "errors": 0}
+    build_path = db_path.with_name(db_path.name + ".tmp")
 
     try:
         # Ensure parent directory exists
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Remove existing database for clean rebuild
-        if db_path.exists():
-            db_path.unlink()
+        # Start from scratch, without files left by an interrupted build.
+        _remove_db_files(build_path)
 
-        con = sqlite3.connect(str(db_path))
+        # The default rollback journal, not WAL: the finished file is only
+        # ever read, and a single file can be swapped in whole.
+        con = sqlite3.connect(str(build_path))
         try:
-            # Enable WAL mode for better concurrency
-            con.execute("PRAGMA journal_mode=WAL")
-
             cur = con.cursor()
             cur.execute(FTS5_SCHEMA)
             cur.execute(META_SCHEMA)
@@ -225,6 +235,26 @@ def build_index(
         finally:
             con.close()
 
+        # Files a WAL-mode index of earlier versions left beside db_path
+        # would otherwise be applied to the new index.  One still in use by
+        # a reader of the old index cannot be removed on Windows; it holds no
+        # changes, as readers never write.
+        for suffix in ("-wal", "-shm"):
+            try:
+                db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            os.replace(build_path, db_path)
+        except PermissionError as e:
+            # Windows cannot replace a file another process has open.
+            raise IndexError(
+                f"Built a new index but could not replace {db_path}: another "
+                "process has it open, such as a running server answering a "
+                "search. The existing index is unchanged; run the build again "
+                f"({e})"
+            ) from e
+
         logger.info(
             f"Index build complete: {stats['indexed']} indexed, "
             f"{stats['skipped']} skipped, {stats['errors']} errors"
@@ -233,7 +263,13 @@ def build_index(
         return stats
 
     except Exception as e:
-        raise IndexError(f"Failed to build index: {e}")
+        try:
+            _remove_db_files(build_path)
+        except OSError:
+            pass
+        if isinstance(e, IndexError):
+            raise
+        raise IndexError(f"Failed to build index: {e}") from e
 
 
 def index_is_current(db_path: Path) -> bool:

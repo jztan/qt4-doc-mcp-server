@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   queries are matched as quoted terms (all terms, then any term), while
   queries using FTS5 syntax still run as written and fall back to plain terms
   if they do not parse
+- Rebuilding the search index no longer deletes the current index first: the
+  new index is built in a temporary file and swapped in when complete, so
+  searches keep working during a rebuild, a failed rebuild keeps the old
+  index, and stale WAL files cannot be applied to the new one; a rebuild
+  that cannot replace an index another process holds open (Windows) says so
 
 ## [0.7.0] - 2026-07-20
 ### Added
