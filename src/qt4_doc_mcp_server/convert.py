@@ -5,6 +5,7 @@ with markdownify. See DESIGN.md for detailed rules.
 """
 from __future__ import annotations
 
+import re
 from typing import TypedDict, List
 from urllib.parse import urljoin, urlparse, urlunparse
 
@@ -119,6 +120,32 @@ def collect_links(root, document_path: str) -> List[dict]:
             continue
         links.append(_link_entry(a.get_text(strip=True), href, base_url))
     return links
+
+
+# The target of an inline Markdown link: "[text](target)" or "[text](<target>)".
+_MARKDOWN_LINK_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
+
+
+def links_in_markdown(markdown: str, document_path: str, links: List[dict]) -> List[dict]:
+    """Return the links whose targets appear in markdown, each once, in order.
+
+    A paged read returns part of a page; listing every link of the page with
+    each part would repeat them all (a large class page has thousands).
+    """
+    base_url = "https://local.invalid/" + document_path
+    targets = set()
+    for href in _MARKDOWN_LINK_TARGET_RE.findall(markdown):
+        entry = _link_entry("", href, base_url)
+        targets.add(entry.get("path") or entry.get("url"))
+    kept: List[dict] = []
+    seen = set()
+    for link in links:
+        target = link.get("path") or link.get("url")
+        key = (link.get("text"), target)
+        if target in targets and key not in seen:
+            seen.add(key)
+            kept.append(dict(link))
+    return kept
 
 
 def _heading_level(tag) -> int | None:

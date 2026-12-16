@@ -195,6 +195,27 @@ def test_read_documentation_returns_section_only(sample_settings: Settings) -> N
     assert any("#anchor" in link["path"] for link in result_section["links"])
 
 
+def test_read_documentation_lists_links_of_the_returned_part(tmp_path: Path) -> None:
+    """A paged read lists only the links in the returned part, each once."""
+    first = "".join('<p>See <a href="qfirst.html">QFirst</a>.</p>' for _ in range(30))
+    second = "".join('<p>See <a href="sub/qsecond.html#x">QSecond</a>.</p>' for _ in range(30))
+    (tmp_path / "qpaged.html").write_text(
+        f'<html><body><div class="mainContent"><h1>Paged</h1>{first}{second}</div></body></html>',
+        encoding="utf-8",
+    )
+    settings = Settings(qt_doc_base=tmp_path, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    configure_from_settings(settings)
+
+    head = asyncio.run(read_documentation("qpaged.md", max_length=200))
+    assert head["links"] == [{"text": "QFirst", "path": "qfirst.md"}]
+    total = head["content_info"]["total_length"]
+    tail = asyncio.run(read_documentation("qpaged.md", start_index=total - 200))
+    assert tail["links"] == [{"text": "QSecond", "path": "sub/qsecond.md#x"}]
+    whole = asyncio.run(read_documentation("qpaged.md", max_length=total))
+    assert [link["text"] for link in whole["links"]] == ["QFirst", "QSecond"]
+
+
 def test_read_documentation_applies_default_max_length(tmp_path: Path) -> None:
     """Test that default_max_markdown_length is applied when max_length is not provided."""
     # Create a longer HTML document

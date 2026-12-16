@@ -13,6 +13,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from .server import mcp
 from .cache import LRUCache, CachedDoc
 from .config import Settings, docset_label, index_db_path, load_settings
+from .convert import links_in_markdown
 from .doc_service import get_markdown_for_path
 from .errors import (
     DocumentationError,
@@ -163,7 +164,7 @@ def _format_result(doc: CachedDoc, *, start_index: int | None, max_length: int |
         "path": doc.path,
         "markdown": markdown,
         "attribution": clean_attr,
-        "links": [dict(link) for link in doc.links],
+        "links": links_in_markdown(markdown, doc.path, doc.links),
     }
     
     # Add pagination metadata when content is truncated

@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a folder called `all` is `all/`
 
 ### Changed
+- `read_documentation` lists only the links in the returned part of a page,
+  each once, instead of every link of the page with every part. A part of a
+  large class page (QWidget) shrinks from about 129,000 to about 40,000
+  characters
 - The search index stores each page's section, page type and entity name.
   **The index format version is now 2**; existing indexes are reported as
   outdated, so rebuild them with `qt-doc-build-index`
