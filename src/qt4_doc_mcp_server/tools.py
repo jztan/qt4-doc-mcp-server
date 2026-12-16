@@ -149,10 +149,19 @@ async def read_documentation(
     max_length: int | None = None,
 ) -> dict:
     """Fetch a page from the active local Qt documentation set and return Markdown.
-    
+
+    Use a path from search_documentation results. Long pages are returned in
+    parts: when content_info.truncated is true, pass start_index to continue.
+    To read one member of a large class page, pass its fragment with
+    section_only=True instead of reading the whole page.
+
     Args:
-        path: Root-relative Markdown path (for example, 'qtcore/qobject.md')
-        fragment: Optional HTML fragment (e.g., '#details')
+        path: Root-relative Markdown path as returned by search_documentation,
+            for example 'qobject.md' (Qt 4) or 'qtcore/qobject.md' (Qt 5/6)
+        fragment: Optional anchor within the page. Qt pages use '#name' for a
+            function or signal (overloads add a number, as in '#name-2'),
+            '#name-prop' for a property and '#details' for the detailed
+            description
         section_only: If True with fragment, return only that section
         start_index: Character offset to start from (for pagination)
         max_length: Maximum characters to return (defaults to configured limit)
@@ -233,6 +242,7 @@ async def search_documentation(
     'run a script from C++') are matched as terms; punctuation is ignored.
     Optional FTS5 syntax: "quoted phrase", AND / OR / NOT, NEAR(a b), prefix*,
     and column filters title: / headings:.
+    Read a result with read_documentation, passing its path.
 
     Args:
         query: Search terms

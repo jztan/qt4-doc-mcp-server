@@ -27,8 +27,8 @@ Read and convert specific Qt documentation pages to Markdown format.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `path` | string | Yes | - | Root-relative file path under `QT_DOC_BASE` |
-| `fragment` | string | No | `null` | HTML fragment ID to extract (e.g., `#details`) |
+| `path` | string | Yes | - | Root-relative Markdown path, as returned by `search_documentation` (e.g. `qobject.md` in Qt 4, `qtcore/qobject.md` in Qt 5/6) |
+| `fragment` | string | No | `null` | HTML fragment ID to extract: `#name` for a function or signal (overloads add a number, e.g. `#connect-2`), `#name-prop` for a property, `#details` for the detailed description |
 | `section_only` | boolean | No | `false` | If true, return only the fragment section. A fragment that is not on the page fails with `FragmentNotFound` |
 | `start_index` | integer | No | `0` | Starting character index for pagination |
 | `max_length` | integer | No | `20000` | Maximum characters to return |
