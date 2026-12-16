@@ -136,8 +136,13 @@ async def search_documentation(
 ) -> dict:
     """Search the active local Qt documentation set for relevant pages.
 
+    Plain words, class names and qualified names (e.g. 'QTcpSocket::readyRead',
+    'run a script from C++') are matched as terms; punctuation is ignored.
+    Optional FTS5 syntax: "quoted phrase", AND / OR / NOT, NEAR(a b), prefix*,
+    and column filters title: / headings:.
+
     Args:
-        query: Search terms (FTS5 query syntax supported)
+        query: Search terms
         limit: Maximum number of results to return (default: 10, max: 50)
         scope: Search scope - 'all', 'api', or 'guides' (currently 'all' only)
 

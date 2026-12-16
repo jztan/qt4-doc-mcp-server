@@ -264,7 +264,7 @@ The tool returns a **dictionary** with the following fields:
 
 ```typescript
 {
-  query: string;     // Required: Search terms (supports FTS5 query syntax)
+  query: string;     // Required: Search terms (optional FTS5 query syntax)
   limit?: number;    // Optional: Max results (default: 10, max: 50)
   scope?: string;    // Optional: 'all', 'api', or 'guides' (currently 'all' only)
 }
@@ -449,7 +449,7 @@ The tool returns a **dictionary** with the following fields:
 ```
 
 **Key Points:**
-- Multiple terms are ANDed together by FTS5
+- Multiple terms are ANDed together; if no page has all of them, any-term matches are returned
 - BM25 scoring considers term frequency and document length
 - All matching terms get highlighted in context
 - Qt 5/6 docsets prefix paths with the module directory (`qtwidgets/`, `qtgui/`, ...)

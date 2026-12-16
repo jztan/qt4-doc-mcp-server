@@ -129,6 +129,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 ### Features
 
 - **BM25 ranking** - Industry-standard relevance algorithm
+- **Safe plain queries** - Punctuation such as `C++` or `QTcpSocket::readyRead` never causes syntax errors
 - **Context snippets** - Highlighted excerpts showing match context
 - **Multi-field search** - Searches title, headings, and body text
 - **Configurable limits** - Control result count (default: 10, max: 50)
@@ -138,7 +139,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `query` | string | Yes | - | Search query (FTS5 query syntax supported) |
+| `query` | string | Yes | - | Search terms; optional FTS5 syntax (see below) |
 | `limit` | integer | No | `10` | Maximum results to return (1-50) |
 | `scope` | string | No | `"all"` | Search scope (currently only `"all"` supported) |
 
@@ -208,10 +209,16 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 ### Usage Notes
 
 **Search Query Syntax:**
-- Simple terms: `QString` or `signals slots`
+- Simple terms: `QString` or `signals slots`. Punctuation is ignored, so
+  `QTcpSocket::readyRead` and `run a script from C++` are safe. Pages with all
+  terms are returned; if none has all of them, pages with any term are
+  returned
 - Phrase search: `"signal slot"` (with quotes)
-- Boolean operators: `signals AND slots`, `QString OR QByteArray`
+- Boolean operators: `signals AND slots`, `QString OR QByteArray`, `NOT`, `NEAR(a b)`
 - Prefix matching: `QStr*` matches QString, QStringList, etc.
+- Column filters: `title:QObject`, `headings:readyRead`
+- Queries using this syntax run as written; if one does not parse, it is
+  retried as plain terms
 
 **Result Ordering:**
 - Results sorted by BM25 score (descending)
