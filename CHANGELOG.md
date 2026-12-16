@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- `QT_DOC_NAME` and `QT_DOC_DESCRIPTION` settings name the documentation set
+  in the MCP tool descriptions, so several server instances can be told apart
+
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page
   when the fragment is not on it: a `FragmentNotFound` error says so

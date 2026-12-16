@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import sqlite3
 from pathlib import PurePosixPath
 from typing import Callable, Optional, TypeVar
@@ -11,7 +12,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from .server import mcp
 from .cache import LRUCache, CachedDoc
-from .config import Settings, index_db_path, load_settings
+from .config import Settings, docset_label, index_db_path, load_settings
 from .doc_service import get_markdown_for_path
 from .errors import (
     DocumentationError,
@@ -41,6 +42,51 @@ def configure_from_settings(settings: Settings) -> None:
     global _settings, _md_lru
     _settings = settings
     _md_lru = LRUCache(settings.md_cache_size)
+
+
+def tool_descriptions(settings: Settings) -> dict[str, str]:
+    """Return tool descriptions that name the active documentation set.
+
+    MCP clients show tool descriptions to the model; without a docset name,
+    several instances of this server (one per documentation set) look
+    identical.  The name comes from QT_DOC_NAME (default: the detected Qt
+    release) and QT_DOC_DESCRIPTION adds free text.
+    """
+    name = docset_label(settings)
+    extra = f"\n\n{settings.docset_description}" if settings.docset_description else ""
+
+    return {
+        "read_documentation": (
+            f"Fetch a page from the local {name} documentation and return Markdown."
+            + extra
+            + "\n\n"
+            + _docstring_body(read_documentation)
+        ),
+        "search_documentation": (
+            f"Search the local {name} documentation for relevant pages."
+            + extra
+            + "\n\n"
+            + _docstring_body(search_documentation)
+        ),
+    }
+
+
+def apply_tool_descriptions(settings: Settings) -> None:
+    """Re-register the tools with descriptions that name the documentation set."""
+    functions = {
+        "read_documentation": read_documentation,
+        "search_documentation": search_documentation,
+    }
+    for name, description in tool_descriptions(settings).items():
+        mcp.remove_tool(name)
+        mcp.add_tool(functions[name], description=description)
+
+
+def _docstring_body(fn: object) -> str:
+    """Return a tool function's docstring without its generic one-line summary."""
+    doc = inspect.cleandoc(fn.__doc__ or "")
+    _summary, _sep, body = doc.partition("\n\n")
+    return body
 
 
 def _get_settings() -> Settings:

@@ -27,7 +27,7 @@ from .config import (
     validate_settings,
 )
 from .server import ensure_tools_loaded, mcp
-from .tools import configure_from_settings
+from .tools import apply_tool_descriptions, configure_from_settings
 
 
 logger = logging.getLogger(__name__)
@@ -109,6 +109,9 @@ def run(argv: list[str] | None = None) -> None:
                 logger.warning("Markdown preconversion exited with code %s", rc)
         except Exception as e:
             logger.warning("Markdown preconversion failed: %s", e)
+
+    # Name the documentation set in the tool descriptions.
+    apply_tool_descriptions(settings)
 
     level = settings.mcp_log_level.upper()
     logging.basicConfig(level=getattr(logging, level, logging.WARNING))
