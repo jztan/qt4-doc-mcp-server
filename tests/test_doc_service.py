@@ -343,3 +343,61 @@ def test_forced_limited_warmup_clears_complete_marker(
     assert warm_md_main(["--force", "--limit", "1"]) == 0
     assert not markdown_cache_complete_path(settings).exists()
 
+
+
+@pytest.fixture()
+def overload_settings(tmp_path: Path) -> Settings:
+    """Qt 4 style (name anchors, from -2) and Qt 6 style (ids, from -1) overloads."""
+    html = """
+    <html><head><title>Overloads</title></head><body><div class="mainContent">
+      <h1>Overloads</h1>
+      <h2>Member Function Documentation</h2>
+      <h3 class="fn"><a name="connect"></a>connect(sender, signal)</h3>
+      <p>Qt 4 first connect.</p>
+      <h3 class="fn"><a name="connect-2"></a>connect(signal, method)</h3>
+      <p>Qt 4 second connect.</p>
+      <h3 class="fn"><a name="connectNotify"></a>connectNotify()</h3>
+      <p>Notify body.</p>
+      <h3 class="fn" id="disconnect">disconnect(sender)</h3>
+      <p>Qt 6 first disconnect.</p>
+      <!-- an HTML comment between sections -->
+      <div class="fngroup">
+        <h3 class="fn fngroupitem" id="tokenize">tokenize(text)</h3>
+        <h3 class="fn fngroupitem" id="tokenize-1">tokenize(view)</h3>
+      </div>
+      <p>Shared tokenize description.</p>
+      <h3 class="fn" id="disconnect-1">disconnect(connection)</h3>
+      <p>Qt 6 second disconnect.</p>
+      <h3 class="fn" id="disconnect-2">disconnect(receiver)</h3>
+      <p>Qt 6 third disconnect.</p>
+      <h2>Related Non-Members</h2>
+      <h3 class="fn" id="disconnect-3">unrelated()</h3>
+      <p>Not an overload section.</p>
+    </div></body></html>
+    """
+    (tmp_path / "qoverloads.html").write_text(html, encoding="utf-8")
+    settings = Settings(qt_doc_base=tmp_path, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    return settings
+
+
+def _section(settings: Settings, fragment: str) -> str:
+    """Return the Markdown of one section_only read of qoverloads.md."""
+    return get_markdown_for_path(
+        "qoverloads.md", settings, None, fragment=fragment, section_only=True
+    ).markdown
+
+
+def test_section_only_reads_a_heading_group(overload_settings: Settings) -> None:
+    """Qt 6 overloads grouped under one description are returned with it."""
+    group = _section(overload_settings, "#tokenize-1")
+    assert "tokenize(text)" in group and "tokenize(view)" in group
+    assert "Shared tokenize description" in group
+    assert "Qt 6 second disconnect" not in group
+
+
+def test_section_only_stops_at_a_heading_group(overload_settings: Settings) -> None:
+    """The section before a group of headings ends where the group starts."""
+    disconnect = _section(overload_settings, "#disconnect")
+    assert "Qt 6 first disconnect" in disconnect
+    assert "Shared tokenize description" not in disconnect
