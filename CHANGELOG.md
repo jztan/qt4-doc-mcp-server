@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `attribution` field, no longer also appended to the Markdown, where it
   took tokens on every read and counted toward `total_length`. Cached pages
   stored with it are converted again
+- `read_documentation` lists only the links in the returned part of a page,
+  each once, instead of every link of the page with every part. A part of a
+  large class page (QWidget) shrinks from about 129,000 to about 40,000
+  characters
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page
   when the fragment is not on it: a `FragmentNotFound` error says so

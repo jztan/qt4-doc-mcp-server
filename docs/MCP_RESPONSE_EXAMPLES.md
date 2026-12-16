@@ -107,7 +107,7 @@ The tool returns a **dictionary** with the following fields:
 - Default `max_length` is 20,000 characters to prevent token limit issues
 - `content_info` is included because content was truncated
 - Internal links carry a root-relative `path` usable directly in the next `read_documentation` call; external links keep a `url` field instead
-- Links array allows easy navigation without parsing Markdown
+- Links array allows easy navigation without parsing Markdown; it lists only the links in the returned part of the page, each once
 
 ---
 

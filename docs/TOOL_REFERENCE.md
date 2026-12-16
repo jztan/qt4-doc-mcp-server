@@ -40,7 +40,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 | `title` | string | Page title extracted from HTML |
 | `path` | string | Normalized root-relative local document path |
 | `markdown` | string | Converted Markdown content |
-| `links` | array | Local links use `text` and `path`; external links use `text` and `url` |
+| `links` | array | Links in the returned `markdown`, each listed once. Local links use `text` and `path`; external links use `text` and `url` |
 | `attribution` | string | GFDL 1.3 license notice, returned beside the Markdown |
 | `content_info` | object | Pagination metadata (only when truncated) |
 

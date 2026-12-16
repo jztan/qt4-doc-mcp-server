@@ -12,6 +12,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from .server import mcp
 from .cache import LRUCache, CachedDoc
 from .config import Settings, index_db_path, load_settings
+from .convert import links_in_markdown
 from .doc_service import get_markdown_for_path
 from .errors import (
     DocumentationError,
@@ -76,7 +77,7 @@ def _format_result(doc: CachedDoc, *, start_index: int | None, max_length: int |
         "title": doc.title,
         "path": doc.path,
         "markdown": markdown,
-        "links": [dict(link) for link in doc.links],
+        "links": links_in_markdown(markdown, doc.path, doc.links),
     }
     if doc.attribution:
         result["attribution"] = doc.attribution
