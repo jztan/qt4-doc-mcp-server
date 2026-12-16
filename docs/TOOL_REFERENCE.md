@@ -227,8 +227,8 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 **Search Query Syntax:**
 - Simple terms: `QString` or `signals slots`. Punctuation is ignored, so
   `QTcpSocket::readyRead` and `run a script from C++` are safe. Pages with all
-  terms are returned; if none has all of them, pages with any term are
-  returned
+  terms come first; when there are fewer than `limit`, pages with any term
+  fill the rest
 - Phrase search: `"signal slot"` (with quotes)
 - Boolean operators: `signals AND slots`, `QString OR QByteArray`, `NOT`, `NEAR(a b)`
 - Prefix matching: `QStr*` matches QString, QStringList, etc.

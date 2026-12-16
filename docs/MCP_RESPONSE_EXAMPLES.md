@@ -459,7 +459,7 @@ The tool returns a **dictionary** with the following fields:
 ```
 
 **Key Points:**
-- Multiple terms are ANDed together; if no page has all of them, any-term matches are returned
+- Pages with all the terms come first; when there are fewer than `limit`, pages with any of them fill the rest
 - BM25 scoring considers term frequency and document length
 - All matching terms get highlighted in context
 - Qt 5/6 docsets prefix paths with the module directory (`qtwidgets/`, `qtgui/`, ...)

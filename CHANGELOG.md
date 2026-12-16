@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `attribution` field, no longer also appended to the Markdown, where it
   took tokens on every read and counted toward `total_length`. Cached pages
   stored with it are converted again
+- `search_documentation` fills its results with pages that have any of the
+  query's words when too few have all of them, after those that do:
+  `deprecated QRegExp replacement` found one unrelated page in Qt 6, and now
+  also the QRegExp class and the Qt 6 porting guide
 - `read_documentation` accepts a path ending in `#fragment`, as links in the
   Markdown are written, instead of rejecting it; an explicit `fragment` wins
 - The `read_documentation` description explains that paths come from search
