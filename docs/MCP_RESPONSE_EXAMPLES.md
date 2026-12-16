@@ -20,7 +20,7 @@ Documents are identified by root-relative Markdown paths under `QT_DOC_BASE`, no
 {
   path: string;             // Required: Root-relative Markdown path (e.g., "qtcore/qobject.md")
   fragment?: string;        // Optional: HTML fragment/anchor (e.g., "#details")
-  section_only?: boolean;   // Optional: If true, return only the fragment section
+  section_only?: boolean;   // Optional: If true, return only the fragment section (with a member's overloads)
   start_index?: number;     // Optional: Character offset for pagination
   max_length?: number;      // Optional: Max characters (default: 20000)
 }

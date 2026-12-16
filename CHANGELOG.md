@@ -12,7 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `fragment` (`QWidget::setGeometry` gives `#geometry-prop` in Qt 4). For an
   inherited member this is the base class page the class's member list links
   to (`QPushButton::clicked` is documented by QAbstractButton). The member can
-  then be read directly with `read_documentation` and `section_only`
+  then be read directly with `read_documentation` and `section_only`. Such a
+  read of `#name` also returns the member's overloads (`#name-2`, ... in Qt
+  4, `#name-1`, ... in Qt 6) from the same section of the page; a numbered
+  fragment returns just that overload
 - A one-word `search_documentation` query naming a global function or macro
   (`qobject_cast`, `Q_OBJECT`, `QStringLiteral`) places the class or header
   page documenting it first, after any page named after the query in the

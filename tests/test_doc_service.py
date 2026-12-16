@@ -432,6 +432,19 @@ def _section(settings: Settings, fragment: str) -> str:
     ).markdown
 
 
+def test_section_only_includes_following_overloads(overload_settings: Settings) -> None:
+    """'#name' returns the member's overload sections that follow it."""
+    qt4 = _section(overload_settings, "#connect")
+    assert "Qt 4 first connect" in qt4 and "Qt 4 second connect" in qt4
+    assert "Notify body" not in qt4
+    # Qt 6 does not always keep overloads together.
+    qt6 = _section(overload_settings, "#disconnect")
+    assert "Qt 6 first disconnect" in qt6 and "Qt 6 third disconnect" in qt6
+    assert "Shared tokenize description" not in qt6
+    # Overloads end with the enclosing section.
+    assert "Not an overload section" not in qt6
+
+
 def test_section_only_reads_a_heading_group(overload_settings: Settings) -> None:
     """Qt 6 overloads grouped under one description are returned with it."""
     group = _section(overload_settings, "#tokenize-1")
@@ -445,6 +458,16 @@ def test_section_only_stops_at_a_heading_group(overload_settings: Settings) -> N
     disconnect = _section(overload_settings, "#disconnect")
     assert "Qt 6 first disconnect" in disconnect
     assert "Shared tokenize description" not in disconnect
+
+
+def test_section_only_numbered_fragment_returns_one_overload(
+    overload_settings: Settings,
+) -> None:
+    """'#name-N' returns just that overload."""
+    second = _section(overload_settings, "#disconnect-1")
+    assert "Qt 6 second disconnect" in second
+    assert "Qt 6 first disconnect" not in second
+    assert "Qt 6 third disconnect" not in second
 
 
 def test_section_only_missing_fragment_raises(overload_settings: Settings) -> None:

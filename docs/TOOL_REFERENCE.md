@@ -29,7 +29,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 |-----------|------|----------|---------|-------------|
 | `path` | string | Yes | - | Root-relative Markdown path, as returned by `search_documentation` (e.g. `qobject.md` in Qt 4, `qtcore/qobject.md` in Qt 5/6) |
 | `fragment` | string | No | `null` | HTML fragment ID to extract: `#name` for a function or signal (overloads add a number, e.g. `#connect-2`), `#name-prop` for a property, `#details` for the detailed description |
-| `section_only` | boolean | No | `false` | If true, return only the fragment section. A fragment that is not on the page is looked up in the search index: a member documented under another anchor (`#geometry` → `#geometry-prop`) is returned from that section; otherwise the call fails with `FragmentNotFound`, naming the page documenting an inherited member when it is known |
+| `section_only` | boolean | No | `false` | If true, return only the fragment section. A member's `#name` also returns its overloads (`#name-1`, `#name-2`, ...) from the same section of the page; a numbered fragment returns just that overload. A fragment that is not on the page is looked up in the search index: a member documented under another anchor (`#geometry` → `#geometry-prop`) is returned from that section; otherwise the call fails with `FragmentNotFound`, naming the page documenting an inherited member when it is known |
 | `start_index` | integer | No | `0` | Starting character index for pagination |
 | `max_length` | integer | No | `20000` | Maximum characters to return |
 
