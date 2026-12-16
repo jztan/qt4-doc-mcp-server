@@ -597,6 +597,35 @@ async def test_plain_query_results_have_no_fragment(member_settings: Settings) -
     assert set((await _fragments("QWidget")).values()) == {None}
 
 
+@pytest.mark.asyncio
+async def test_missing_member_fragment_reads_the_members_section(
+    member_settings: Settings,
+) -> None:
+    """A member fragment documented under another anchor reads that section."""
+    result = await read_documentation(
+        path="qwidget.md", fragment="#setGeometry", section_only=True
+    )
+    assert result["fragment"] == "#geometry-prop"
+    assert "geometry : QRect" in result["markdown"]
+    assert "Repaints" not in result["markdown"]
+    # A fragment that is on the page is read as given.
+    assert "fragment" not in await read_documentation(
+        path="qwidget.md", fragment="#update", section_only=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_fragment_names_the_page_documenting_it(member_settings: Settings) -> None:
+    """An inherited member's fragment points to the page documenting it."""
+    with pytest.raises(ToolError, match=r"qabstractbutton\.md#clicked"):
+        await read_documentation(path="qpushbutton.md", fragment="#clicked", section_only=True)
+    with pytest.raises(ToolError, match="FragmentNotFound.*Class::member"):
+        await read_documentation(path="qwidget.md", fragment="#nosuch", section_only=True)
+    # Without section_only the fragment does not matter.
+    whole = await read_documentation(path="qwidget.md", fragment="#nosuch")
+    assert "geometry : QRect" in whole["markdown"]
+
+
 # --- Missing pages -------------------------------------------------------
 
 

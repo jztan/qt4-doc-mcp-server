@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import sqlite3
 from pathlib import PurePosixPath
 from typing import Callable, Optional, TypeVar
@@ -26,6 +27,7 @@ from .fetcher import canonicalize_path
 from .search import (
     index_is_current,
     index_sections,
+    locate_member,
     paths_named,
     search,
     SearchUnavailable,
@@ -192,7 +194,10 @@ async def read_documentation(
     Use a path from search_documentation results. Long pages are returned in
     parts: when content_info.truncated is true, pass start_index to continue.
     To read one member of a large class page, pass its fragment with
-    section_only=True instead of reading the whole page.
+    section_only=True instead of reading the whole page.  A member fragment
+    that is not on the page is looked up: if the page documents the member
+    under another anchor, that section is returned with its 'fragment';
+    otherwise the error says where the member is documented, if it is known.
 
     Args:
         path: Root-relative Markdown path as returned by search_documentation,
@@ -206,23 +211,27 @@ async def read_documentation(
         max_length: Maximum characters to return (defaults to configured limit)
     
     Returns:
-        Dictionary with title, path, markdown, links, and pagination info
+        Dictionary with title, path, markdown, links, pagination info and
+        the fragment read when it differs from the one given
     """
     settings = _get_settings()
     lru = _get_lru()
 
+    located = None
     try:
-        doc = get_markdown_for_path(
-            path,
-            settings,
-            lru,
-            fragment=fragment,
-            section_only=section_only,
-        )
-    except FragmentNotFoundError as exc:
-        raise ToolError(
-            f"{exc.tool_message()}. Read the page without section_only to find the section."
-        ) from exc
+        try:
+            doc = get_markdown_for_path(
+                path,
+                settings,
+                lru,
+                fragment=fragment,
+                section_only=section_only,
+            )
+        except FragmentNotFoundError as exc:
+            located = _locate_fragment(settings, path, fragment or "", exc)
+            doc = get_markdown_for_path(
+                path, settings, lru, fragment=located, section_only=True
+            )
     except NotFoundError as exc:
         raise ToolError(_not_found_message(settings, path, exc)) from exc
     except DocumentationError as exc:
@@ -239,7 +248,10 @@ async def read_documentation(
     if effective_max_length is None:
         effective_max_length = settings.default_max_markdown_length
 
-    return _format_result(doc, start_index=start_index, max_length=effective_max_length)
+    result = _format_result(doc, start_index=start_index, max_length=effective_max_length)
+    if located:
+        result["fragment"] = located
+    return result
 
 
 def _ask_index(settings: Settings, lookup: Callable[..., _T], *args: object) -> _T | None:
@@ -267,6 +279,33 @@ def _not_found_message(settings: Settings, path: str, missing: NotFoundError) ->
     similar = _ask_index(settings, paths_named, name)
     hint = f"; pages with that file name: {', '.join(similar)}" if similar else ""
     return f"{missing.tool_message()}{hint}. Use a path from search_documentation results."
+
+
+def _locate_fragment(
+    settings: Settings, path: str, fragment: str, missing: FragmentNotFoundError
+) -> str:
+    """Return the fragment on path for a member fragment missing from it.
+
+    The search index knows where a page documents a member under another
+    anchor ('#geometry' is '#geometry-prop') and where its member list says
+    an inherited member is documented.  Raises FragmentNotFoundError, naming
+    the other page for an inherited member, when the fragment is not on path.
+    """
+    name = re.match(r"#?(\w+)", fragment)
+    document_path = canonicalize_path(path)
+    located = name and _ask_index(settings, locate_member, document_path, name.group(1))
+    if not located:
+        raise FragmentNotFoundError(
+            f"{missing.message}. Search for 'Class::member' to find a member's page "
+            "and fragment, or read the page without section_only."
+        )
+    found_path, found_fragment = located
+    if found_path != document_path:
+        raise FragmentNotFoundError(
+            f"{missing.message}; {name.group(1)} is documented at "
+            f"{found_path}{found_fragment}: read that path with section_only=True."
+        )
+    return found_fragment
 
 
 def _resolve_scope(scope: str, sections: dict[str, int]) -> str:

@@ -36,6 +36,7 @@ The tool returns a **dictionary** with the following fields:
   path: string;            // Normalized root-relative document path
   markdown: string;        // Converted Markdown content
   attribution: string;     // GFDL 1.3 license attribution
+  fragment?: string;       // section_only read another anchor for a missing member fragment
   links: Array<
     | { text: string; path: string }  // Local doc link (may carry "#fragment")
     | { text: string; url: string }   // External link

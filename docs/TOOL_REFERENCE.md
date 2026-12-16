@@ -29,7 +29,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 |-----------|------|----------|---------|-------------|
 | `path` | string | Yes | - | Root-relative Markdown path, as returned by `search_documentation` (e.g. `qobject.md` in Qt 4, `qtcore/qobject.md` in Qt 5/6) |
 | `fragment` | string | No | `null` | HTML fragment ID to extract: `#name` for a function or signal (overloads add a number, e.g. `#connect-2`), `#name-prop` for a property, `#details` for the detailed description |
-| `section_only` | boolean | No | `false` | If true, return only the fragment section. A fragment that is not on the page fails with `FragmentNotFound` |
+| `section_only` | boolean | No | `false` | If true, return only the fragment section. A fragment that is not on the page is looked up in the search index: a member documented under another anchor (`#geometry` → `#geometry-prop`) is returned from that section; otherwise the call fails with `FragmentNotFound`, naming the page documenting an inherited member when it is known |
 | `start_index` | integer | No | `0` | Starting character index for pagination |
 | `max_length` | integer | No | `20000` | Maximum characters to return |
 
@@ -42,6 +42,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 | `markdown` | string | Converted Markdown content |
 | `links` | array | Links in the returned `markdown`, each listed once. Local links use `text` and `path`; external links use `text` and `url` |
 | `attribution` | string | GFDL 1.3 license attribution |
+| `fragment` | string | Only when `section_only` read a different fragment from the one given: the anchor of the section returned |
 | `content_info` | object | Pagination metadata (only when truncated) |
 
 **`content_info` object** (appears when content is paginated):
@@ -286,7 +287,7 @@ All tools return errors in standard MCP format:
 | `InvalidPath` | A URL, fragment, or malformed document path was supplied | Pass a root-relative Markdown path such as `qtcore/qobject.md` |
 | `NotAllowed` | Path escapes `QT_DOC_BASE` | Use a root-relative document path without `..` |
 | `NotFound` | No page at the path; the message names indexed pages with the same file name (`qwidget.md` → `qtwidgets/qwidget.md`) | Use a path from `search_documentation` results, or one the message names |
-| `FragmentNotFound` | A `section_only` read named a fragment that is not on the page | Read the page without `section_only` to find the anchor (properties use `#name-prop`) |
+| `FragmentNotFound` | A `section_only` read named a fragment that is not on the page, and the search index does not place the member under another anchor | Read the page the message names for an inherited member, search for `Class::member` to get its fragment, or read the page without `section_only` |
 | `SearchUnavailable` | Search index not built/current | Run `qt-doc-build-index` or set `PREINDEX_DOCS=true` |
 | `ParseError` | HTML parsing failed | Check if HTML file is corrupted |
 | `Timeout` | Operation took too long | Retry or contact support |
