@@ -1,9 +1,10 @@
-"""Tests for the docset name and sections in the MCP tool descriptions."""
+"""Tests for the docset name and sections in the MCP instructions and tool descriptions."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from qt4_doc_mcp_server.config import Settings, ensure_dirs, load_settings
 from qt4_doc_mcp_server.search import ROOT_SECTION, build_index
@@ -12,7 +13,7 @@ from qt4_doc_mcp_server.tools import (
     MAX_LISTED_SECTIONS,
     SECTION_EXAMPLES,
     _scope_note,
-    apply_tool_descriptions,
+    describe_docset,
 )
 
 
@@ -52,7 +53,7 @@ def test_docset_name_and_description_from_env(monkeypatch: pytest.MonkeyPatch) -
 
 async def _listed_descriptions(settings: Settings) -> dict[str, str]:
     """Return the tool descriptions a client sees in tools/list."""
-    apply_tool_descriptions(settings)
+    describe_docset(settings)
     return {tool.name: tool.description for tool in await mcp.list_tools()}
 
 
@@ -81,6 +82,25 @@ async def test_tool_descriptions_default_to_detected_docset(qt_settings: Setting
     assert descriptions["search_documentation"].startswith(
         "Search the local Qt 4.8 documentation"
     )
+
+
+@pytest.mark.asyncio
+async def test_server_instructions_name_the_docset(qt_settings: Settings) -> None:
+    """A connecting client receives instructions naming the docset and saying
+    when to search it.
+
+    set_instructions writes FastMCP internals; this connects a client, so it
+    fails if an mcp release stops sending what was set.
+    """
+    qt_settings.docset_name = "Qt4 ABC Custom"
+    qt_settings.docset_description = "Qt 6.10 reference for the ABC project."
+    describe_docset(qt_settings)
+    async with create_connected_server_and_client_session(mcp) as client:
+        result = await client.initialize()
+    instructions = result.instructions or ""
+    assert instructions.startswith("Local Qt4 ABC Custom documentation.")
+    assert "Qt 6.10 reference for the ABC project." in instructions
+    assert "use search_documentation" in instructions
 
 
 def test_scope_note_lists_few_sections() -> None:

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- MCP server instructions that name the documentation set and tell the model
+  to check its APIs with `search_documentation` before answering from memory
 - For a `Class::member` query, `search_documentation` places the page
   documenting that member right after the class page, with the member's
   `fragment` (`QWidget::setGeometry` gives `#geometry-prop` in Qt 4). For an

@@ -11,7 +11,7 @@ from typing import Callable, Optional, TypeVar
 
 from mcp.server.fastmcp.exceptions import ToolError
 
-from .server import mcp
+from .server import mcp, set_instructions
 from .cache import LRUCache, CachedDoc
 from .config import Settings, docset_label, index_db_path, load_settings
 from .convert import links_in_markdown
@@ -87,8 +87,25 @@ def tool_descriptions(settings: Settings) -> dict[str, str]:
     }
 
 
-def apply_tool_descriptions(settings: Settings) -> None:
-    """Re-register the tools with descriptions that name the documentation set."""
+def server_instructions(settings: Settings) -> str:
+    """Return the MCP server instructions for the active documentation set.
+
+    Clients give these to the model with the tools.  They say when to use the
+    server; how to use each tool is left to the tool descriptions.
+    """
+    name = docset_label(settings)
+    extra = f" {settings.docset_description}" if settings.docset_description else ""
+    return (
+        f"Local {name} documentation.{extra} When a question involves a {name} API "
+        "(a class, function, signal, property, default value or the version that "
+        "added it), use search_documentation to check it before answering from "
+        "memory, then read_documentation with a result's path."
+    )
+
+
+def describe_docset(settings: Settings) -> None:
+    """Name the documentation set in the server instructions and tool descriptions."""
+    set_instructions(server_instructions(settings))
     functions = {
         "read_documentation": read_documentation,
         "search_documentation": search_documentation,
