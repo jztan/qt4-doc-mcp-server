@@ -14,6 +14,7 @@ from .doc_service import get_markdown_for_path
 from .errors import (
     DocumentationError,
     FetchError,
+    FragmentNotFoundError,
     TimeoutDocumentationError,
 )
 from .search import index_is_current, search, SearchUnavailable, IndexError as SearchIndexError
@@ -111,6 +112,10 @@ async def read_documentation(
             fragment=fragment,
             section_only=section_only,
         )
+    except FragmentNotFoundError as exc:
+        raise ToolError(
+            f"{exc.tool_message()}. Read the page without section_only to find the section."
+        ) from exc
     except DocumentationError as exc:
         raise ToolError(exc.tool_message()) from exc
     except (asyncio.TimeoutError, TimeoutError) as exc:  # pragma: no cover - defensive

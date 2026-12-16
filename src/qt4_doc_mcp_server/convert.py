@@ -150,6 +150,10 @@ def _section_nodes(start: Tag, level: int) -> list[PageElement]:
 
 
 def slice_fragment(soup, root, fragment: str | None, section_only: bool):
+    """Return root, or with section_only the section the fragment names.
+
+    With section_only, a fragment that is not on the page gives None.
+    """
     if not fragment:
         return root
     frag = fragment.lstrip("#")
@@ -157,8 +161,10 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     if target is None:
         # legacy name anchors
         target = root.find(attrs={"name": frag})
-    if target is None or not section_only:
+    if not section_only:
         return root
+    if target is None:
+        return None
     # Qt docs mark anchors with empty <a name> tags placed inside the
     # heading (function docs) or just before it (guide sections); resolve
     # the anchor to the heading that owns the section.
