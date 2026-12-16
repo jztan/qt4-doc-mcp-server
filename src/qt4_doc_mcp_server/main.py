@@ -27,7 +27,7 @@ from .config import (
     validate_settings,
 )
 from .server import ensure_tools_loaded, mcp
-from .tools import apply_tool_descriptions, configure_from_settings
+from .tools import configure_from_settings, describe_docset
 
 
 logger = logging.getLogger(__name__)
@@ -111,7 +111,7 @@ def run(argv: list[str] | None = None) -> None:
             logger.warning("Markdown preconversion failed: %s", e)
 
     # After any index build, so sections of a fresh index are described.
-    apply_tool_descriptions(settings)
+    describe_docset(settings)
 
     level = settings.mcp_log_level.upper()
     logging.basicConfig(level=getattr(logging, level, logging.WARNING))
