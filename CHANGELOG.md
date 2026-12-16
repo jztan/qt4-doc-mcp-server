@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page
   when the fragment is not on it: a `FragmentNotFound` error says so
+- `read_documentation` of a path with no page names the indexed pages with
+  that file name (`qwidget.md` gives `qtwidgets/qwidget.md` in Qt 6) instead
+  of the local file it looked for
 - `search_documentation` no longer fails with FTS5 syntax errors on ordinary
   queries such as `QTcpSocket::readyRead` or `run a script from C++`: plain
   queries are matched as quoted terms (all terms, then any term), while

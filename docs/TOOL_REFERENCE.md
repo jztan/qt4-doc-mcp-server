@@ -263,7 +263,7 @@ All tools return errors in standard MCP format:
 |------|-------|----------|
 | `InvalidPath` | A URL, fragment, or malformed document path was supplied | Pass a root-relative Markdown path such as `qtcore/qobject.md` |
 | `NotAllowed` | Path escapes `QT_DOC_BASE` | Use a root-relative document path without `..` |
-| `NotFound` | Documentation file not found | Verify `QT_DOC_BASE` points to correct directory |
+| `NotFound` | No page at the path; the message names indexed pages with the same file name (`qwidget.md` → `qtwidgets/qwidget.md`) | Use a path from `search_documentation` results, or one the message names |
 | `FragmentNotFound` | A `section_only` read named a fragment that is not on the page | Read the page without `section_only` to find the anchor (properties use `#name-prop`) |
 | `SearchUnavailable` | Search index not built/current | Run `qt-doc-build-index` or set `PREINDEX_DOCS=true` |
 | `ParseError` | HTML parsing failed | Check if HTML file is corrupted |

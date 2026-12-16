@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 
 import qt4_doc_mcp_server.search as search_module
 from qt4_doc_mcp_server.config import Settings, ensure_dirs
@@ -15,6 +16,7 @@ from qt4_doc_mcp_server.search import (
 )
 from qt4_doc_mcp_server.tools import (
     configure_from_settings,
+    read_documentation,
     search_documentation,
 )
 
@@ -222,3 +224,24 @@ async def test_tool_punctuated_query_succeeds(qt_settings: Settings) -> None:
     assert "qiodevice.md" in [r["path"] for r in result["results"]]
     result = await search_documentation(query="how to run a script from C++")
     assert result["count"] > 0
+
+
+# --- Missing pages -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_missing_page_names_pages_with_its_file_name(qt_settings: Settings) -> None:
+    """A guessed path in the wrong directory points to the indexed page."""
+    configure_from_settings(qt_settings)
+    with pytest.raises(ToolError) as missing:
+        await read_documentation(path="QNetworkAccessManager.md")
+    message = str(missing.value)
+    assert (
+        "No page at QNetworkAccessManager.md; pages with that file name: "
+        "qtnetwork/qnetworkaccessmanager.md." in message
+    )
+    assert str(qt_settings.qt_doc_base) not in message
+    with pytest.raises(ToolError) as unknown:
+        await read_documentation(path="widgets/nosuch_page.md")
+    assert "file name" not in str(unknown.value)
+    assert "search_documentation" in str(unknown.value)

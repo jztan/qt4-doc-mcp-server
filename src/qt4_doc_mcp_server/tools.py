@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Optional
+import sqlite3
+from pathlib import PurePosixPath
+from typing import Callable, Optional, TypeVar
 
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -15,10 +17,20 @@ from .errors import (
     DocumentationError,
     FetchError,
     FragmentNotFoundError,
+    NotFoundError,
     TimeoutDocumentationError,
 )
-from .search import index_is_current, search, SearchUnavailable, IndexError as SearchIndexError
+from .fetcher import canonicalize_path
+from .search import (
+    index_is_current,
+    paths_named,
+    search,
+    SearchUnavailable,
+    IndexError as SearchIndexError,
+)
 
+
+_T = TypeVar("_T")
 
 _settings: Settings | None = None
 _md_lru: Optional[LRUCache] = None
@@ -116,6 +128,8 @@ async def read_documentation(
         raise ToolError(
             f"{exc.tool_message()}. Read the page without section_only to find the section."
         ) from exc
+    except NotFoundError as exc:
+        raise ToolError(_not_found_message(settings, path, exc)) from exc
     except DocumentationError as exc:
         raise ToolError(exc.tool_message()) from exc
     except (asyncio.TimeoutError, TimeoutError) as exc:  # pragma: no cover - defensive
@@ -131,6 +145,33 @@ async def read_documentation(
         effective_max_length = settings.default_max_markdown_length
 
     return _format_result(doc, start_index=start_index, max_length=effective_max_length)
+
+
+def _ask_index(settings: Settings, lookup: Callable[..., _T], *args: object) -> _T | None:
+    """Return lookup(index path, *args), or None without a current index.
+
+    Used to explain a failed read, which must not fail for want of an index.
+    """
+    db_path = index_db_path(settings)
+    if not index_is_current(db_path):
+        return None
+    try:
+        return lookup(db_path, *args)
+    except sqlite3.Error:
+        return None
+
+
+def _not_found_message(settings: Settings, path: str, missing: NotFoundError) -> str:
+    """Return the error for a missing page, naming pages with its file name.
+
+    A guessed path often has the right file name in the wrong directory:
+    'qwidget.md' is 'qtwidgets/qwidget.md' in Qt 5/6.  path is valid, since
+    the page was looked for.
+    """
+    name = PurePosixPath(canonicalize_path(path)).name
+    similar = _ask_index(settings, paths_named, name)
+    hint = f"; pages with that file name: {', '.join(similar)}" if similar else ""
+    return f"{missing.tool_message()}{hint}. Use a path from search_documentation results."
 
 
 @mcp.tool()

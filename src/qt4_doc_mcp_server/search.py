@@ -274,6 +274,23 @@ def index_is_current(db_path: Path) -> bool:
         return False
 
 
+def paths_named(db_path: Path, file_name: str, limit: int = 5) -> List[str]:
+    """Return indexed page paths with a file name, case ignored.
+
+    Pages are looked up by path, which is not full-text indexed, so this is
+    meant for the rare read of a path that does not exist.
+    """
+    escaped = re.sub(r"([\\%_])", r"\\\1", file_name)
+    with closing(_open_read_only(db_path)) as con:
+        return [
+            path for (path,) in con.execute(
+                "SELECT path FROM docs WHERE path LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' "
+                "ORDER BY path LIMIT ?",
+                (escaped, f"%/{escaped}", limit),
+            )
+        ]
+
+
 def _is_advanced_query(query: str) -> bool:
     """Return whether a query appears to use deliberate FTS5 syntax."""
     return bool(_ADVANCED_QUERY_RE.search(query))
