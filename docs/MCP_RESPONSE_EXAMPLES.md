@@ -18,7 +18,7 @@ Documents are identified by root-relative Markdown paths under `QT_DOC_BASE`, no
 
 ```typescript
 {
-  path: string;             // Required: Root-relative Markdown path (e.g., "qtcore/qobject.md")
+  path: string;             // Required: Root-relative Markdown path (e.g., "qtcore/qobject.md"); may end in "#fragment"
   fragment?: string;        // Optional: HTML fragment/anchor (e.g., "#details")
   section_only?: boolean;   // Optional: If true, return only the fragment section (with a member's overloads)
   start_index?: number;     // Optional: Character offset for pagination
@@ -211,7 +211,8 @@ The tool returns a **dictionary** with the following fields:
 
 **Key Points:**
 - `section_only: true` returns ONLY the specified section
-- Fragments are passed separately; the `path` itself must not contain `#`
+- The fragment may instead end the `path` (`qstring.md#public-functions`)
+  when `fragment` is not given
 - Fragment requests **bypass cache** (intentional design)
 - Links are still extracted from the section
 
