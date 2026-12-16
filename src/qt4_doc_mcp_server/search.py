@@ -65,28 +65,13 @@ def _open_read_only(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def ensure_index(db_path: Path) -> None:
-    """Create the database schema if it doesn't exist."""
-    try:
-        con = sqlite3.connect(str(db_path))
-        try:
-            cur = con.cursor()
-            cur.execute(FTS5_SCHEMA)
-            cur.execute(META_SCHEMA)
-            con.commit()
-        finally:
-            con.close()
-    except Exception as e:
-        raise IndexError(f"Failed to initialize index schema: {e}")
-
-
 def _extract_text_content(html: str) -> Tuple[str, str, str]:
     """Extract title, headings, and body text from HTML.
 
     Returns (title, headings_text, body_text).
     Headings are concatenated h1-h6 tags; body is all other text.
     """
-    soup = BeautifulSoup(html, "lxml" if "lxml" else "html.parser")
+    soup = BeautifulSoup(html, "lxml")
 
     # Remove navigation and chrome (same as convert.py).  Qt 5/6 wrap the
     # page body in div.header#qtdocheader, which must be retained.
@@ -123,7 +108,7 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
     headings_text = " ".join(headings)
 
     # Extract body text (remove heading tags first to avoid duplication)
-    body_copy = BeautifulSoup(str(main), "lxml" if "lxml" else "html.parser")
+    body_copy = BeautifulSoup(str(main), "lxml")
     for tag in ["h1", "h2", "h3", "h4", "h5", "h6"]:
         for heading in body_copy.find_all(tag):
             heading.decompose()
