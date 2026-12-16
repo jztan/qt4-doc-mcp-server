@@ -163,7 +163,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 | `path` | string | Root-relative local documentation path |
 | `section` | string | Top-level directory of the page (`root` for pages at the documentation root), e.g. `qtcore` or `qtnetwork` |
 | `page_type` | string | `page`, `members`, `obsolete`, `compat` or `source` |
-| `fragment` | string | Only for a `Class::member` query, on the class page or, for an inherited member, the base class page that documents the member: the member's anchor (e.g. `#setGeometry`, or `#geometry-prop` for a property access function). Pass it to `read_documentation` with `section_only=true` |
+| `fragment` | string | Only for a `Class::member` query, on the class page or, for an inherited member, the base class page that documents the member: the member's anchor (e.g. `#setGeometry`, or `#geometry-prop` for a property access function). Also for a one-word query naming a global function or macro (`qobject_cast`, `Q_OBJECT`), on the page documenting it. Pass it to `read_documentation` with `section_only=true` |
 | `score` | float | Kind-weighted BM25 relevance score (higher = more relevant) |
 | `context` | string | Snippet with `<b>` tags highlighting matches |
 
@@ -237,7 +237,10 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 - Pages whose title names exactly the query (`QObject` → *QObject Class
   Reference*; for `Class::member`, the class) come first, followed for
   `Class::member` by the page documenting the member, which for an inherited
-  member is a base class page, added even if it does not match the query
+  member is a base class page, added even if it does not match the query.
+  A one-word query that is an anchor on at most three pages (a global
+  function or macro such as `qobject_cast`) is followed by those pages the
+  same way
 - Then by BM25 score with title > headings > body weighting, multiplied by a
   page-type factor that demotes member lists, obsolete/Qt 3 member pages
   and Qt 4 example file listings

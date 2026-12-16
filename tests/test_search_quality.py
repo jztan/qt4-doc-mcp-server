@@ -592,6 +592,50 @@ def test_member_list_links_to_other_files_are_ignored(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_symbol_query_finds_the_page_documenting_it(tmp_path: Path) -> None:
+    """A global function or macro is found on the page with its anchor."""
+    root = tmp_path / "docs"
+    _write(root, "qobject.html", _qt_page(
+        "QObject Class Reference",
+        '<h3 class="fn"><a name="qobject_cast"></a>T qobject_cast ( QObject * object )</h3>'
+        '<p>Casts an object.</p><h3 class="fn"><a name="Q_OBJECT"></a>Q_OBJECT</h3>'
+        "<p>Declares a QObject.</p>",
+    ))
+    _write(root, "metaobjects.html", _qt_page(
+        "The Meta-Object System",
+        "<p>Q_OBJECT enables qobject_cast. Use qobject_cast, not dynamic casts; "
+        "every Q_OBJECT class supports qobject_cast and Q_OBJECT signals.</p>",
+    ))
+    _write(root, "qdebug.html", _qt_page("QDebug Class Reference", "<p>Debug stream.</p>"))
+    _write(root, "qtlogging.html", _qt_page(
+        "Qt Logging Types",
+        '<h3 class="fn"><a name="qDebug"></a>qDebug ( const char * message )</h3>'
+        "<p>Calls the message handler with qDebug output.</p>",
+    ))
+    # A member name that is an anchor on many pages is not a symbol.
+    for name in ("QBuffer", "QFile", "QImage", "QSize"):
+        _write(root, f"{name.lower()}.html", _qt_page(
+            f"{name} Class Reference",
+            f'<h3 class="fn"><a name="size"></a>int {name}::size ()</h3><p>The size.</p>',
+        ))
+    settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, root)
+    configure_from_settings(settings)
+
+    async def found(query: str) -> list[tuple[str, str | None]]:
+        result = await search_documentation(query=query)
+        return [(r["path"], r.get("fragment")) for r in result["results"]]
+
+    assert (await found("qobject_cast"))[0] == ("qobject.md", "#qobject_cast")
+    assert (await found("qobject_cast()"))[0] == ("qobject.md", "#qobject_cast")
+    assert (await found("Q_OBJECT"))[0] == ("qobject.md", "#Q_OBJECT")
+    # The class named after the query keeps first place.
+    assert (await found("qDebug"))[:2] == [("qdebug.md", None), ("qtlogging.md", "#qDebug")]
+    assert {fragment for _path, fragment in await found("size")} == {None}
+
+
+@pytest.mark.asyncio
 async def test_plain_query_results_have_no_fragment(member_settings: Settings) -> None:
     """Unqualified queries return no fragments."""
     assert set((await _fragments("QWidget")).values()) == {None}

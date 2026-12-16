@@ -282,7 +282,7 @@ The tool returns a **dictionary** with the following fields:
     path: string;         // Root-relative document path
     section: string;      // Top-level directory, or 'root'
     page_type: string;    // page | members | obsolete | compat | source
-    fragment?: string;    // Class::member queries: the anchor, on the page documenting it
+    fragment?: string;    // Class::member and symbol queries: the anchor, on the page documenting it
     score: number;        // Weighted BM25 relevance score (higher = more relevant)
     context: string;      // Snippet with <b> tag highlighting
   }>
