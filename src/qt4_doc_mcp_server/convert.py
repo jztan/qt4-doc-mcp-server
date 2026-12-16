@@ -155,6 +155,11 @@ def _heading_level(tag) -> int | None:
     return None
 
 
+# An overload anchor's numeric suffix: Qt numbers a member's later overloads
+# '#connect-2' (Qt 4) or '#connect-1' (Qt 6).
+_OVERLOAD_SUFFIX_RE = re.compile(r"-\d+$")
+
+
 def _unit_level(tag: PageElement | None) -> int | None:
     """Return the heading level a tag starts a section at, or None.
 
@@ -182,10 +187,24 @@ def _section_nodes(start: Tag, level: int) -> list[PageElement]:
     return nodes
 
 
+def _anchors(tag: Tag) -> set[str]:
+    """Return the ids and anchor names on a tag and its descendants."""
+    names = {tag.get("id"), tag.get("name")}
+    names.update(el["id"] for el in tag.find_all(id=True))
+    names.update(el["name"] for el in tag.find_all(attrs={"name": True}))
+    return {name for name in names if name}
+
+
 def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     """Return root, or with section_only the section the fragment names.
 
     With section_only, a fragment that is not on the page gives None.
+
+    A member's section comes with its overloads: '#connect' also returns the
+    '#connect-2', ... (Qt 4) or '#connect-1', ... (Qt 6) sections within the
+    same enclosing section, wherever they are (Qt 6 does not always keep them
+    together), so one read covers every overload.  A numbered fragment
+    returns just that overload.
     """
     if not fragment:
         return root
@@ -214,6 +233,19 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     # Collect the section's nodes before moving any of them: appending to
     # the wrapper detaches a node, which would break sibling traversal.
     nodes = _section_nodes(start, level)
+    if not _OVERLOAD_SUFFIX_RE.search(frag):
+        overload = re.compile(rf"{re.escape(frag)}-\d+")
+        sib = nodes[-1].find_next_sibling()
+        while sib is not None:
+            sib_level = _unit_level(sib)
+            if sib_level is not None and sib_level < level:
+                break  # the end of the enclosing section
+            if sib_level == level and any(overload.fullmatch(a) for a in _anchors(sib)):
+                section = _section_nodes(sib, level)
+                nodes.extend(section)
+                sib = section[-1].find_next_sibling()
+            else:
+                sib = sib.find_next_sibling()
     wrapper = soup.new_tag("div")
     for node in nodes:
         wrapper.append(node)

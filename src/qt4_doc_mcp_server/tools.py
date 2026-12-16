@@ -194,10 +194,12 @@ async def read_documentation(
     Use a path from search_documentation results. Long pages are returned in
     parts: when content_info.truncated is true, pass start_index to continue.
     To read one member of a large class page, pass its fragment with
-    section_only=True instead of reading the whole page.  A member fragment
-    that is not on the page is looked up: if the page documents the member
-    under another anchor, that section is returned with its 'fragment';
-    otherwise the error says where the member is documented, if it is known.
+    section_only=True instead of reading the whole page; '#name' also returns
+    the member's overloads ('#name-1', '#name-2', ...), while a numbered
+    fragment returns just that overload.  A member fragment that is not on
+    the page is looked up: if the page documents the member under another
+    anchor, that section is returned with its 'fragment'; otherwise the
+    error says where the member is documented, if it is known.
 
     Args:
         path: Root-relative Markdown path as returned by search_documentation,
