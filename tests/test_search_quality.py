@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from qt4_doc_mcp_server.search import (
     _page_kind,
     _page_name,
     build_index,
+    class_and_member,
     index_is_current,
     index_sections,
     search,
@@ -196,12 +198,42 @@ def test_database_errors_are_not_hidden(
 def test_query_attempts_quote_plain_terms() -> None:
     """Plain queries become quoted AND, then OR, term queries."""
     assert _fts_query_attempts("C++") == ['"C"']
-    assert _fts_query_attempts("QTcpSocket::readyRead") == [
+    named = ("QTcpSocket", "readyRead")
+    assert _fts_query_attempts("QTcpSocket::readyRead", named) == [
         '("QTcpSocket" AND "readyRead") OR (title : ("QTcpSocket"))',
         '"QTcpSocket" OR "readyRead"',
     ]
+    assert _fts_query_attempts("readyRead QTcpSocket", named) == [
+        '("readyRead" AND "QTcpSocket") OR (title : ("QTcpSocket"))',
+        '"readyRead" OR "QTcpSocket"',
+    ]
+    # Without a confirmed member the class gets no special treatment.
+    assert _fts_query_attempts("readyRead QTcpSocket") == [
+        '"readyRead" AND "QTcpSocket"',
+        '"readyRead" OR "QTcpSocket"',
+    ]
     assert _fts_query_attempts("a b") == ['"a" AND "b"', '"a" OR "b"']
     assert _fts_query_attempts("+++") == []
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("QWidget::setGeometry()", ("QWidget", "setGeometry")),
+        (" QWidget :: update", ("QWidget", "update")),
+        ("QWidget setGeometry", ("QWidget", "setGeometry")),
+        ("update() QWidget", ("QWidget", "update")),
+        ("QObject::", None),
+        ("event loop", None),
+        ("Drag Drop", None),
+        ("socket readyRead", None),
+        ("QObject QWidget", None),
+        ("QWidget setGeometry rect", None),
+    ],
+)
+def test_class_and_member(query: str, expected: tuple[str, str] | None) -> None:
+    """Qualified and two-word 'Class member' queries name a class member."""
+    assert class_and_member(query) == expected
 
 
 def test_query_attempts_keep_advanced_syntax_first() -> None:
@@ -424,6 +456,8 @@ def test_qualified_member_query_finds_class_page(qt_settings: Settings) -> None:
         ("QObject", ["qobject"]),
         ("QObject Class", ["qobject class", "qobject"]),
         ("QTcpSocket::readyRead()", ["qtcpsocket::readyread", "qtcpsocket"]),
+        ("QWidget setGeometry", ["qwidget setgeometry", "qwidget"]),
+        ("update() QWidget", ["update() qwidget", "qwidget"]),
         ("QML Item", ["qml item", "item"]),
         ("Item QML Type", ["item qml type", "item"]),
         ("QML ListView Element", ["qml listview element", "listview"]),
@@ -431,7 +465,7 @@ def test_qualified_member_query_finds_class_page(qt_settings: Settings) -> None:
 )
 def test_exact_name_candidates(query: str, names: list[str]) -> None:
     """Queries match page names with page-type words and a leading QML dropped."""
-    assert _exact_name_candidates(query) == names
+    assert _exact_name_candidates(query, class_and_member(query)) == names
 
 
 def test_qml_type_query_finds_qml_type_page(tmp_path: Path) -> None:
@@ -667,9 +701,52 @@ async def test_page_named_in_the_symbols_case_stays_first(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_class_and_member_words_carry_the_member_fragment(
+    member_settings: Settings,
+) -> None:
+    """'Class member' and 'member Class' queries are treated like 'Class::member'."""
+    assert (await _fragments("QWidget setGeometry"))["qwidget.md"] == "#geometry-prop"
+    assert (await _fragments("update() QWidget"))["qwidget.md"] == "#update"
+    inherited = await _fragments("QTcpSocket readyRead")
+    assert inherited["qtcpsocket.md"] is None
+    assert inherited["qiodevice.md"] == "#readyRead"
+
+
+def test_class_and_member_query_finds_class_page(member_settings: Settings) -> None:
+    """'Class member' and 'member Class' find the class reference page first."""
+    db = member_settings.index_db_path
+    assert _paths(db, "QTcpSocket readyRead")[0] == "qtcpsocket.md"
+    assert _paths(db, "readyRead QTcpSocket")[0] == "qtcpsocket.md"
+
+
+def _member_query(db: Path, query: str) -> tuple[str, str] | None:
+    """Return the (class, member) search reads from a query."""
+    with closing(search_module._open_read_only(db)) as con:
+        return search_module._member_query(con, query)[0]
+
+
+def test_member_query_needs_the_member_documented(member_settings: Settings) -> None:
+    """A two-word query names a member only if the index documents it for the class."""
+    db = member_settings.index_db_path
+    # A heading on the class page, or an entry on its member list.
+    assert _member_query(db, "update QWidget") == ("QWidget", "update")
+    assert _member_query(db, "QWidget setGeometry") == ("QWidget", "setGeometry")
+    assert _member_query(db, "QTcpSocket readyRead") == ("QTcpSocket", "readyRead")
+    # Not an anchor or member-list link, or no page named after the class word.
+    assert _member_query(db, "QWidget move") is None
+    assert _member_query(db, "QTcpSocket socket") is None
+    assert _member_query(db, "QSocket readyRead") is None
+    # A qualified query is taken as written.
+    assert _member_query(db, "QWidget::move") == ("QWidget", "move")
+
+
+@pytest.mark.asyncio
 async def test_plain_query_results_have_no_fragment(member_settings: Settings) -> None:
     """Unqualified queries return no fragments."""
     assert set((await _fragments("QWidget")).values()) == {None}
+    assert set((await _fragments("socket readyRead")).values()) == {None}
+    # The class and member shape alone is not enough.
+    assert set((await _fragments("QWidget move")).values()) == {None}
 
 
 @pytest.mark.asyncio
