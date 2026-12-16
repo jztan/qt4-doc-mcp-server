@@ -24,12 +24,18 @@ from .errors import (
 from .fetcher import canonicalize_path
 from .search import (
     index_is_current,
+    index_sections,
     paths_named,
     search,
     SearchUnavailable,
     IndexError as SearchIndexError,
 )
 
+
+# Sections are listed by name in the search tool description up to this count;
+# beyond it, only the count and the largest SECTION_EXAMPLES are named.
+MAX_LISTED_SECTIONS = 10
+SECTION_EXAMPLES = 5
 
 _T = TypeVar("_T")
 
@@ -50,10 +56,16 @@ def tool_descriptions(settings: Settings) -> dict[str, str]:
     MCP clients show tool descriptions to the model; without a docset name,
     several instances of this server (one per documentation set) look
     identical.  The name comes from QT_DOC_NAME (default: the detected Qt
-    release) and QT_DOC_DESCRIPTION adds free text.
+    release) and QT_DOC_DESCRIPTION adds free text.  Sections recorded in an
+    existing index are described so they can be passed as ``scope``.
     """
     name = docset_label(settings)
     extra = f"\n\n{settings.docset_description}" if settings.docset_description else ""
+    try:
+        sections = index_sections(index_db_path(settings))
+    except ValueError:
+        sections = {}
+    scope_note = _scope_note(sections)
 
     return {
         "read_documentation": (
@@ -65,6 +77,7 @@ def tool_descriptions(settings: Settings) -> dict[str, str]:
         "search_documentation": (
             f"Search the local {name} documentation for relevant pages."
             + extra
+            + scope_note
             + "\n\n"
             + _docstring_body(search_documentation)
         ),
@@ -80,6 +93,32 @@ def apply_tool_descriptions(settings: Settings) -> None:
     for name, description in tool_descriptions(settings).items():
         mcp.remove_tool(name)
         mcp.add_tool(functions[name], description=description)
+
+
+def _scope_note(sections: dict[str, int]) -> str:
+    """Describe an index's sections for the search tool description.
+
+    A few sections are listed by name.  A large set (such as one module folder
+    per Qt module) is summarized by its count and largest sections, so the
+    description stays short.
+    """
+    if len(sections) <= 1:
+        return ""
+    if len(sections) <= MAX_LISTED_SECTIONS:
+        return (
+            "\n\nThis documentation set has sections: "
+            + ", ".join(sorted(sections))
+            + ". Pass one as scope to search only that section; each result's "
+            "'section' field names its section."
+        )
+    largest = sorted(sections, key=lambda s: (-sections[s], s))[:SECTION_EXAMPLES]
+    return (
+        f"\n\nThis documentation set has {len(sections)} sections (top-level "
+        "folders), for example: "
+        + ", ".join(largest)
+        + ". Pass a section name as scope to search only that section; each "
+        "result's 'section' field names its section."
+    )
 
 
 def _docstring_body(fn: object) -> str:
@@ -220,6 +259,28 @@ def _not_found_message(settings: Settings, path: str, missing: NotFoundError) ->
     return f"{missing.tool_message()}{hint}. Use a path from search_documentation results."
 
 
+def _resolve_scope(scope: str, sections: dict[str, int]) -> str:
+    """Validate a scope argument and return its canonical section spelling.
+
+    A trailing slash always names a section, so a top-level folder called
+    ``all`` is reachable as ``all/``.  Callers handle scope 'all' themselves.
+    """
+    # The spelling that names each section as a scope, by folded name.
+    spellings = {
+        name.casefold(): f"{name}/" if name == "all" else name for name in sections
+    }
+    folded = scope.removesuffix("/").casefold()
+    if folded in spellings:
+        return spellings[folded]
+    choices = ", ".join(["all", *sorted(spellings.values())])
+    if scope in ("api", "guides"):
+        raise ToolError(
+            f"scope='{scope}' is not implemented yet; only these scopes are "
+            f"currently supported: {choices}"
+        )
+    raise ToolError(f"Invalid scope '{scope}'. Must be one of: {choices}")
+
+
 @mcp.tool()
 async def search_documentation(
     query: str,
@@ -236,10 +297,14 @@ async def search_documentation(
     Args:
         query: Search terms
         limit: Maximum number of results to return (default: 10, max: 50)
-        scope: Search scope - 'all', 'api', or 'guides' (currently 'all' only)
+        scope: 'all', or a section name (a top-level documentation directory,
+            or 'root' for pages at the documentation root) to search only that
+            section; a trailing '/' always means a directory ('all/').
+            'api' and 'guides' are reserved and not yet supported.
 
     Returns:
-        Dictionary with results array containing title, path, score, and context snippet
+        Dictionary with results array containing title, path, section,
+        page_type, score, and context snippet
     """
     settings = _get_settings()
 
@@ -249,16 +314,12 @@ async def search_documentation(
     elif limit > 50:
         limit = 50
 
-    # Validate scope (currently only 'all' is implemented)
-    if scope not in ("all", "api", "guides"):
-        raise ToolError(f"Invalid scope '{scope}'. Must be one of: all, api, guides")
-
-    if scope != "all":
-        raise ToolError("Only scope='all' is currently supported")
-
     try:
         if not index_is_current(index_db_path(settings)):
             raise SearchUnavailable("Search index is missing or belongs to a different documentation set")
+
+        if scope != "all":
+            scope = _resolve_scope(scope, index_sections(index_db_path(settings)))
 
         results = search(
             db_path=index_db_path(settings),
@@ -272,6 +333,8 @@ async def search_documentation(
                 {
                     "title": r.title,
                     "path": r.path,
+                    "section": r.section,
+                    "page_type": r.page_type,
                     "score": r.score,
                     "context": r.context,
                 }
@@ -281,6 +344,8 @@ async def search_documentation(
             "count": len(results),
         }
 
+    except ToolError:
+        raise
     except SearchUnavailable as exc:
         raise ToolError(
             f"Search index not available: {exc}. "

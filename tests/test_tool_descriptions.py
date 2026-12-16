@@ -6,9 +6,14 @@ from pathlib import Path
 import pytest
 
 from qt4_doc_mcp_server.config import Settings, ensure_dirs, load_settings
-from qt4_doc_mcp_server.search import build_index
+from qt4_doc_mcp_server.search import ROOT_SECTION, build_index
 from qt4_doc_mcp_server.server import mcp
-from qt4_doc_mcp_server.tools import apply_tool_descriptions
+from qt4_doc_mcp_server.tools import (
+    MAX_LISTED_SECTIONS,
+    SECTION_EXAMPLES,
+    _scope_note,
+    apply_tool_descriptions,
+)
 
 
 def _write_page(root: Path, rel: str, title: str) -> None:
@@ -60,6 +65,7 @@ async def test_tool_descriptions_name_the_docset(qt_settings: Settings) -> None:
     search_text = descriptions["search_documentation"]
     assert search_text.startswith("Search the local Qt4 ABC Custom documentation")
     assert "C++ API and scripting reference." in search_text
+    assert "qtnetwork, root" in search_text
     assert "Args:" in search_text
     assert descriptions["read_documentation"].startswith(
         "Fetch a page from the local Qt4 ABC Custom documentation"
@@ -73,3 +79,20 @@ async def test_tool_descriptions_default_to_detected_docset(qt_settings: Setting
     assert descriptions["search_documentation"].startswith(
         "Search the local Qt 4.8 documentation"
     )
+
+
+def test_scope_note_lists_few_sections() -> None:
+    """A few sections are all listed by name."""
+    note = _scope_note({"qtcore": 5, "qtgui": 3, ROOT_SECTION: 1})
+    assert "qtcore, qtgui, root" in note
+    assert _scope_note({ROOT_SECTION: 9}) == ""
+
+
+def test_scope_note_summarizes_many_sections() -> None:
+    """Many sections are summarized by count and the largest few."""
+    sections = {f"qtmodule{i:02d}": i for i in range(1, MAX_LISTED_SECTIONS + 11)}
+    note = _scope_note(sections)
+    assert f"{len(sections)} sections" in note
+    largest = sorted(sections, key=sections.get, reverse=True)[:SECTION_EXAMPLES]
+    assert ", ".join(largest) in note
+    assert "qtmodule01" not in note

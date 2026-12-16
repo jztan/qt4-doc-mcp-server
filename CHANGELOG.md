@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `QT_DOC_NAME` and `QT_DOC_DESCRIPTION` settings name the documentation set
   in the MCP tool descriptions, so several server instances can be told apart
+- `section` and `page_type` fields on `search_documentation` results. A
+  section is the page's top-level documentation directory (`root` for pages at
+  the documentation root), so results from Qt 5/6 trees, which keep each
+  module in its own folder such as `qtcore/`, name their module
+- `scope` accepts a section name (case-insensitive) to search only that
+  section; invalid scopes list the available sections, and the search tool
+  description names them (all of them when there are ten or fewer, otherwise
+  their count and the largest few). A trailing `/` always names a directory,
+  so a folder called `all` is `all/`
 
 ### Changed
 - The search index stores each page's section, page type and entity name.

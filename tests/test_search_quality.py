@@ -16,11 +16,13 @@ from qt4_doc_mcp_server.search import (
     KIND_OBSOLETE,
     KIND_PAGE,
     KIND_SOURCE,
+    ROOT_SECTION,
     _fts_query_attempts,
     _page_kind,
     _page_name,
     build_index,
     index_is_current,
+    index_sections,
     search,
 )
 from qt4_doc_mcp_server.tools import (
@@ -300,6 +302,79 @@ def test_previous_index_format_is_outdated(qt_settings: Settings) -> None:
     finally:
         con.close()
     assert not index_is_current(db)
+    assert index_sections(db) == {}
+
+
+# --- Sections and scope --------------------------------------------------
+
+
+def test_results_report_section_and_page_type(qt_settings: Settings) -> None:
+    """Results carry their section and page type."""
+    db = qt_settings.index_db_path
+    results = {r.path: r for r in search(db, "QNetworkAccessManager", limit=20)}
+    page = results["qtnetwork/qnetworkaccessmanager.md"]
+    assert (page.section, page.page_type) == ("qtnetwork", KIND_PAGE)
+    members = results["qtnetwork/qnetworkaccessmanager-members.md"]
+    assert (members.section, members.page_type) == ("qtnetwork", KIND_MEMBERS)
+    assert results["network-programming.md"].section == ROOT_SECTION
+
+
+def test_index_records_sections(qt_settings: Settings) -> None:
+    """The index records page counts per section."""
+    sections = index_sections(qt_settings.index_db_path)
+    assert sections == {"qtnetwork": 2, ROOT_SECTION: 11}
+
+
+def test_search_scope_filters_section(qt_settings: Settings) -> None:
+    """A section scope returns only pages from that section."""
+    db = qt_settings.index_db_path
+    scoped = search(db, "QNetworkAccessManager", limit=20, scope="qtnetwork")
+    assert scoped and all(r.section == "qtnetwork" for r in scoped)
+    rooted = search(db, "QNetworkAccessManager", limit=20, scope=ROOT_SECTION)
+    assert rooted and all(r.section == ROOT_SECTION for r in rooted)
+
+
+@pytest.mark.asyncio
+async def test_tool_scope_accepts_sections(qt_settings: Settings) -> None:
+    """The tool accepts a section scope case-insensitively."""
+    configure_from_settings(qt_settings)
+    result = await search_documentation(query="QNetworkAccessManager", scope="QtNetwork")
+    assert result["count"] > 0
+    assert {r["section"] for r in result["results"]} == {"qtnetwork"}
+    assert {"section", "page_type"} <= set(result["results"][0])
+
+
+@pytest.mark.asyncio
+async def test_tool_invalid_scope_lists_sections(qt_settings: Settings) -> None:
+    """An invalid scope error lists 'all' and the index sections."""
+    configure_from_settings(qt_settings)
+    with pytest.raises(ToolError) as exc_info:
+        await search_documentation(query="QObject", scope="nope")
+    message = str(exc_info.value)
+    assert "Invalid scope" in message and "qtnetwork" in message and "all" in message
+
+
+@pytest.mark.asyncio
+async def test_tool_scope_reaches_a_folder_named_all(tmp_path: Path) -> None:
+    """'all' searches everything; 'all/' searches a top-level folder named all."""
+    root = tmp_path / "docs"
+    _write(root, "all/widget.html", _qt_page("Widget Class", "<p>Widget in all.</p>"))
+    _write(root, "other/widget.html", _qt_page("Widget Overview", "<p>Widget elsewhere.</p>"))
+    settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, root)
+    configure_from_settings(settings)
+    everything = await search_documentation(query="Widget", scope="all")
+    assert {r["section"] for r in everything["results"]} == {"all", "other"}
+    folder = await search_documentation(query="Widget", scope="all/")
+    assert {r["section"] for r in folder["results"]} == {"all"}
+    with pytest.raises(ToolError, match="all/"):
+        await search_documentation(query="Widget", scope="nope")
+
+
+def test_index_sections_of_missing_index(tmp_path: Path) -> None:
+    """index_sections is empty for a missing index."""
+    assert index_sections(tmp_path / "missing.sqlite") == {}
 
 
 # --- Missing pages -------------------------------------------------------
