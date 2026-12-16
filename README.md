@@ -160,6 +160,7 @@ Create a `.env` file in the repo root. The helper script writes sensible default
 | `PREINDEX_DOCS` | `true` | Build search index automatically at startup if not present. A large docset can take minutes, longer than some MCP clients wait to connect: for those, set `false` and run `qt-doc-build-index` beforehand. |
 | `QT_DOC_NAME` | detected Qt release | Name of the documentation set shown in the server instructions and tool descriptions, e.g. `Qt4 ABC Custom`. Use it to tell several server instances apart. |
 | `QT_DOC_DESCRIPTION` | _(none)_ | Optional extra text appended to the server instructions and tool descriptions, e.g. what the docset covers. |
+| `QT_DOC_EXCLUDE` | _(none)_ | Comma-separated root-relative directories to leave out of the search index and Markdown warmup, e.g. `qtquick3d,qtwebengine,qtgraphs` to keep Qt 6 modules a project does not use out of search results. Case matters only if the file system holding the docs is case-sensitive. Pages there can still be read by path. After a change, the next index build (`qt-doc-build-index`, `qt-doc-search`, or startup with `PREINDEX_DOCS=true`) rebuilds the index, and the next warmup converts directories no longer excluded. |
 | `PRECONVERT_MD` | `false` | Warm the Markdown cache automatically at MCP startup. |
 | `SERVER_HOST` | `127.0.0.1` | Bind address for the FastMCP server (`0.0.0.0` for containers). |
 | `SERVER_PORT` | `8000` | TCP port for streamable HTTP transport. |

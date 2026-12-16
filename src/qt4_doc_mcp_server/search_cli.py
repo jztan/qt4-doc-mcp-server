@@ -10,11 +10,11 @@ from .config import (
     ensure_dirs,
     index_db_path,
     load_settings,
-    markdown_cache_complete_path,
     markdown_cache_dir,
+    markdown_cache_is_complete,
     validate_settings,
 )
-from .search import IndexError, SearchUnavailable, index_is_current, search
+from .search import IndexError, SearchUnavailable, index_matches_settings, search
 
 
 def _plain_snippet(snippet: str) -> str:
@@ -41,7 +41,7 @@ def search_cli_main(argv: list[str] | None = None) -> int:
 
     ensure_dirs(settings)
     db_path = index_db_path(settings)
-    if not index_is_current(db_path):
+    if not index_matches_settings(db_path, settings.exclude_dirs):
         from .cli import build_index_main
 
         if db_path.exists():
@@ -51,7 +51,7 @@ def search_cli_main(argv: list[str] | None = None) -> int:
         if build_index_main([]) != 0:
             return 1
 
-    if not markdown_cache_complete_path(settings).exists():
+    if not markdown_cache_is_complete(settings):
         from .cli import warm_md_main
 
         print("Markdown cache is incomplete; warming it now...", file=sys.stderr)

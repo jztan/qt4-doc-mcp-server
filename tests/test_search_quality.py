@@ -8,8 +8,21 @@ from pathlib import Path
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
+import qt4_doc_mcp_server.config as config_module
 import qt4_doc_mcp_server.search as search_module
-from qt4_doc_mcp_server.config import Settings, ensure_dirs
+from qt4_doc_mcp_server.cli import build_index_main, warm_md_main
+from qt4_doc_mcp_server.config import (
+    Settings,
+    ensure_dirs,
+    is_excluded,
+    iter_html_files,
+    load_settings,
+    markdown_cache_complete_path,
+    markdown_cache_dir,
+    markdown_cache_is_complete,
+    names_ignore_case,
+    parse_exclude_dirs,
+)
 from qt4_doc_mcp_server.search import (
     INDEX_FORMAT_VERSION,
     KIND_COMPAT,
@@ -26,9 +39,11 @@ from qt4_doc_mcp_server.search import (
     build_index,
     class_and_member,
     index_is_current,
+    index_matches_settings,
     index_sections,
     search,
 )
+from qt4_doc_mcp_server.search_cli import search_cli_main
 from qt4_doc_mcp_server.tools import (
     configure_from_settings,
     read_documentation,
@@ -182,7 +197,6 @@ def test_database_errors_are_not_hidden(
     qt_settings: Settings, monkeypatch: pytest.MonkeyPatch, query: str
 ) -> None:
     """A failing database raises for every query, not only multi-term ones."""
-
     class LockedConnection:
         def execute(self, *args: object) -> None:
             raise sqlite3.OperationalError("database is locked")
@@ -831,3 +845,174 @@ async def test_missing_page_names_pages_with_its_file_name(qt_settings: Settings
         await read_documentation(path="widgets/nosuch_page.md")
     assert "file name" not in str(unknown.value)
     assert "search_documentation" in str(unknown.value)
+
+
+# --- Excluded directories ------------------------------------------------
+
+
+def test_parse_exclude_dirs() -> None:
+    """QT_DOC_EXCLUDE entries are trimmed, normalized, de-duplicated and sorted."""
+    assert parse_exclude_dirs("") == ()
+    assert parse_exclude_dirs(" qt/ , \\sub\\dir ,qt, ., ") == ("qt", "sub/dir")
+    assert parse_exclude_dirs("Qt,QT/Extra") == ("QT/Extra", "Qt")
+    assert parse_exclude_dirs("./qt, sub/./dir/, docs/../qt, /abs") == ("abs", "qt", "sub/dir")
+
+
+def test_parse_exclude_dirs_ignores_entries_outside_the_root(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Entries that leave QT_DOC_BASE are dropped with a warning."""
+    assert parse_exclude_dirs("../other, qt/../../x, qt") == ("qt",)
+    assert "'../other'" in caplog.text and "'qt/../../x'" in caplog.text
+
+
+def test_settings_warnings_leave_logging_unconfigured() -> None:
+    """A warning while settings load leaves the root logger without a
+    handler, so main's basicConfig still sets MCP_LOG_LEVEL."""
+    import subprocess
+    import sys
+
+    code = (
+        "import logging\n"
+        "from qt4_doc_mcp_server.config import parse_exclude_dirs\n"
+        "parse_exclude_dirs('../other')\n"
+        "assert not logging.getLogger().handlers, logging.getLogger().handlers\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "outside QT_DOC_BASE" in done.stderr
+
+
+def test_build_index_skips_excluded_dirs(qt_docs: Path, tmp_path: Path) -> None:
+    """Pages under an excluded directory are not indexed."""
+    db = tmp_path / "state" / "fts.sqlite"
+    stats = build_index(db, qt_docs, exclude_dirs=("qtnetwork",))
+    assert stats["indexed"] == 11
+    assert index_matches_settings(db, ("qtnetwork",))
+    paths = _paths(db, "QNetworkAccessManager", limit=50)
+    assert paths and not any(p.startswith("qtnetwork/") for p in paths)
+
+
+def test_iter_html_files_does_not_enter_excluded_dirs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An excluded directory is pruned from the walk, not walked and filtered."""
+    files = ("index.html", "keep/a.html", "keep/notes.txt", "skip/b.html", "skip/deep/c.html")
+    for rel in files:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("<html></html>", encoding="utf-8")
+    checked: list[str] = []
+
+    def recording(rel: str, exclude_dirs: tuple[str, ...], ignore_case: bool = False) -> bool:
+        checked.append(rel)
+        return is_excluded(rel, exclude_dirs, ignore_case)
+
+    monkeypatch.setattr(config_module, "is_excluded", recording)
+    found = sorted(p.relative_to(tmp_path).as_posix() for p in iter_html_files(tmp_path, ("skip",)))
+    assert found == ["index.html", "keep/a.html"]
+    assert "skip" in checked
+    assert not any(rel.startswith("skip/") for rel in checked)
+
+
+def test_exclude_does_not_match_name_prefixes() -> None:
+    """Excluding 'qt' does not exclude 'qtcore/' or 'qt.html'."""
+    assert is_excluded("qt/qobject.html", ("qt",))
+    assert not is_excluded("qtcore/qobject.html", ("qt",))
+    assert not is_excluded("qt.html", ("qt",))
+
+
+def test_exclude_case_follows_flag() -> None:
+    """Case matters unless the file system ignores it."""
+    assert not is_excluded("qtnetwork/page.html", ("QtNetwork",))
+    assert is_excluded("qtnetwork/page.html", ("QtNetwork",), ignore_case=True)
+    assert is_excluded("QtNetwork/Page.html", ("qtnetwork",), ignore_case=True)
+    assert not is_excluded("qtnetworkx/page.html", ("QtNetwork",), ignore_case=True)
+
+
+def test_names_ignore_case_probes_the_file_system(tmp_path: Path) -> None:
+    """The probe agrees with how the file system resolves a case-swapped name."""
+    (tmp_path / "Docs").mkdir()
+    assert names_ignore_case(tmp_path) == (tmp_path / "dOCS").exists()
+
+
+@pytest.mark.parametrize("ignore_case", [True, False])
+def test_build_index_exclude_case_follows_file_system(
+    qt_docs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ignore_case: bool
+) -> None:
+    """QT_DOC_EXCLUDE=QtNetwork excludes qtnetwork/ only where case is ignored."""
+    monkeypatch.setattr(config_module, "names_ignore_case", lambda root: ignore_case)
+    db = tmp_path / "state" / "fts.sqlite"
+    stats = build_index(db, qt_docs, exclude_dirs=parse_exclude_dirs("QtNetwork"))
+    assert stats["indexed"] == (11 if ignore_case else 13)
+
+
+def test_build_cli_rebuilds_when_excludes_change(
+    qt_docs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """qt-doc-build-index rebuilds a current index when QT_DOC_EXCLUDE changes."""
+    monkeypatch.setenv("QT_DOC_BASE", str(qt_docs))
+    monkeypatch.setenv("PREINDEX_DOCS", "false")
+    monkeypatch.delenv("QT_DOC_EXCLUDE", raising=False)
+    assert build_index_main([]) == 0
+    db = qt_docs / ".index" / "fts.sqlite"
+    page = "qtnetwork/qnetworkaccessmanager.md"
+    assert page in _paths(db, "QNetworkAccessManager", limit=50)
+
+    assert build_index_main([]) == 0
+    assert "Index already exists" in capsys.readouterr().err
+
+    monkeypatch.setenv("QT_DOC_EXCLUDE", "qtnetwork")
+    assert build_index_main([]) == 0
+    assert "QT_DOC_EXCLUDE changed" in capsys.readouterr().err
+    assert page not in _paths(db, "QNetworkAccessManager", limit=50)
+
+
+def test_index_matches_settings(qt_docs: Path, tmp_path: Path) -> None:
+    """An index matches only the excluded directories it was built with."""
+    db = tmp_path / "state" / "fts.sqlite"
+    assert not index_matches_settings(db, ())
+    build_index(db, qt_docs, exclude_dirs=("qtnetwork",))
+    assert index_matches_settings(db, ("qtnetwork",))
+    assert not index_matches_settings(db, ())
+
+
+def test_search_cli_rebuilds_when_excludes_change(
+    qt_docs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """qt-doc-search rebuilds the index and rewarms when QT_DOC_EXCLUDE changes."""
+    monkeypatch.setenv("QT_DOC_BASE", str(qt_docs))
+    monkeypatch.setenv("PREINDEX_DOCS", "false")
+    monkeypatch.delenv("QT_DOC_EXCLUDE", raising=False)
+    assert search_cli_main(["QNetworkAccessManager"]) == 0
+    assert "QNetworkAccessManager Class" in capsys.readouterr().out
+
+    monkeypatch.setenv("QT_DOC_EXCLUDE", "qtnetwork")
+    assert search_cli_main(["QNetworkAccessManager"]) == 0
+    captured = capsys.readouterr()
+    assert "QT_DOC_EXCLUDE changed" in captured.err
+    assert "Network Programming" in captured.out
+    assert "QNetworkAccessManager Class" not in captured.out
+
+
+def test_warmup_reruns_when_excludes_change(
+    qt_docs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The complete-warmup marker records QT_DOC_EXCLUDE; a change warms again."""
+    monkeypatch.setenv("QT_DOC_BASE", str(qt_docs))
+    monkeypatch.setenv("QT_DOC_EXCLUDE", "qtnetwork")
+    settings = load_settings()
+    ensure_dirs(settings)
+    assert warm_md_main([]) == 0
+    assert markdown_cache_is_complete(settings)
+    assert not list(markdown_cache_dir(settings).rglob("qnetworkaccessmanager*.md"))
+
+    monkeypatch.delenv("QT_DOC_EXCLUDE")
+    settings = load_settings()
+    assert not markdown_cache_is_complete(settings)
+    capsys.readouterr()
+    assert warm_md_main([]) == 0
+    assert "QT_DOC_EXCLUDE changed" in capsys.readouterr().err
+    assert list(markdown_cache_dir(settings).rglob("qnetworkaccessmanager*.md"))
+    assert markdown_cache_is_complete(settings)
+    # An empty marker, as earlier versions wrote it, means nothing excluded.
+    assert markdown_cache_complete_path(settings).read_text(encoding="utf-8") == ""

@@ -9,22 +9,20 @@ from .config import (
     clear_markdown_cache,
     ensure_dirs,
     index_db_path,
+    iter_html_files,
     load_settings,
+    mark_markdown_cache_complete,
     markdown_cache_complete_path,
+    markdown_cache_is_complete,
     validate_settings,
 )
 from .doc_service import get_markdown_for_path
 from .fetcher import html_to_markdown_path
-from .search import build_index, index_is_current
-
-
-def _iter_html_files(root: Path):
-    for p in root.rglob("*.html"):
-        if p.is_file():
-            yield p
+from .search import build_index, index_is_current, index_matches_settings
 
 
 def warm_md_main(argv: list[str] | None = None) -> int:
+    """CLI entry point for pre-converting the active docset to Markdown."""
     ap = argparse.ArgumentParser(description="Pre-convert the active Qt HTML documentation set to Markdown store")
     ap.add_argument("--limit", type=int, default=0, help="Limit number of files (for testing)")
     ap.add_argument("--force", action="store_true", help="Rebuild even when the cache is complete")
@@ -41,15 +39,20 @@ def warm_md_main(argv: list[str] | None = None) -> int:
     ensure_dirs(settings)
     root = settings.qt_doc_base or Path('.')
     complete_marker = markdown_cache_complete_path(settings)
-    if complete_marker.exists() and not args.force:
+    if markdown_cache_is_complete(settings) and not args.force:
         print("Markdown cache is already complete; use --force to rebuild.", file=sys.stderr)
         return 0
+    if complete_marker.exists() and not args.force:
+        # Pages already converted are kept; directories no longer excluded
+        # are converted below.
+        print("QT_DOC_EXCLUDE changed since the Markdown cache was warmed; warming it.",
+              file=sys.stderr)
 
     if args.force:
         # A partial forced warmup must never retain a stale completeness claim.
         complete_marker.unlink(missing_ok=True)
 
-    files = list(_iter_html_files(root))
+    files = list(iter_html_files(root, settings.exclude_dirs))
     limited = args.limit and args.limit > 0
     if limited:
         files = files[: args.limit]
@@ -94,7 +97,7 @@ def warm_md_main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
     if not limited and errors == 0:
-        complete_marker.touch()
+        mark_markdown_cache_complete(settings)
         return 0
     if errors:
         print(f"Markdown warmup failed for {errors} file(s).", file=sys.stderr)
@@ -129,13 +132,19 @@ def build_index_main(argv: list[str] | None = None) -> int:
         return 2
 
     index_path = index_db_path(settings)
-    # Reuse the co-located index when its schema and path format are current.
-    if index_path.exists() and not args.force and index_is_current(index_path):
+    # Reuse the co-located index when its schema, path format and excluded
+    # directories are current.
+    current = index_is_current(index_path)
+    if current and index_matches_settings(index_path, settings.exclude_dirs) and not args.force:
         print(f"Index already exists at {index_path}", file=sys.stderr)
         print("Use --force to rebuild", file=sys.stderr)
         return 0
-    if index_path.exists() and not args.force:
+    if current and not args.force:
+        print("QT_DOC_EXCLUDE changed since the index was built; rebuilding.", file=sys.stderr)
+    elif index_path.exists() and not args.force:
         print("Existing index has an outdated or incomplete format; rebuilding.", file=sys.stderr)
+    if settings.exclude_dirs:
+        print(f"Excluding: {', '.join(settings.exclude_dirs)}", file=sys.stderr)
 
     print(f"Building search index from {docs_base}", file=sys.stderr)
     print(f"Index will be written to {index_path}", file=sys.stderr)
@@ -160,7 +169,10 @@ def build_index_main(argv: list[str] | None = None) -> int:
         last_len = len(msg)
 
     try:
-        stats = build_index(index_path, docs_base, progress_callback=progress)
+        stats = build_index(
+            index_path, docs_base, progress_callback=progress,
+            exclude_dirs=settings.exclude_dirs,
+        )
         clear_markdown_cache(settings)
         if show_progress:
             sys.stderr.write("\n")

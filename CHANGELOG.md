@@ -40,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description names them (all of them when there are ten or fewer, otherwise
   their count and the largest few). A trailing `/` always names a directory,
   so a folder called `all` is `all/`
+- `QT_DOC_EXCLUDE` setting: comma-separated root-relative directories that
+  the search index build and Markdown warmup skip without walking them (e.g.
+  `qtquick3d,qtwebengine` for Qt 6 modules a project does not use), matched
+  without regard to case where the docs' file system ignores case.
+  The index and the warmup marker record the list, so after a change
+  `qt-doc-build-index`, `qt-doc-search` and startup with `PREINDEX_DOCS=true`
+  rebuild the index, and warmup runs again
 
 ### Changed
 - Qt 4's All Functions index (`functions.html`) ranks below class references,

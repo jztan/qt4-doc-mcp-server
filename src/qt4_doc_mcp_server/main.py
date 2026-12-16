@@ -86,9 +86,10 @@ def run(argv: list[str] | None = None) -> None:
     if settings.preindex_docs:
         try:
             from .cli import build_index_main
-            from .search import index_is_current
+            from .search import index_matches_settings
 
-            if not index_is_current(index_db_path(settings)):
+            # Also rebuild when QT_DOC_EXCLUDE changed since the last build.
+            if not index_matches_settings(index_db_path(settings), settings.exclude_dirs):
                 logger.info("PREINDEX_DOCS=true: building search index before start...")
                 rc = build_index_main([])
                 if rc != 0:

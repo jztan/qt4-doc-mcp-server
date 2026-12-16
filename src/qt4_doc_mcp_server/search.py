@@ -14,10 +14,11 @@ import json
 import re
 import sqlite3
 import logging
-from typing import List, Tuple
+from typing import Callable, List, Tuple
 
 from bs4 import BeautifulSoup
 
+from .config import iter_html_files
 from .errors import DocumentationError
 from .fetcher import html_to_markdown_path
 
@@ -312,7 +313,8 @@ def _remove_db_files(db_path: Path) -> None:
 def build_index(
     db_path: Path,
     docs_base: Path | None,
-    progress_callback=None,
+    progress_callback: Callable[[int, int, Path], None] | None = None,
+    exclude_dirs: tuple[str, ...] = (),
 ) -> dict:
     """Build the FTS5 index from local HTML docs.
 
@@ -320,6 +322,7 @@ def build_index(
         db_path: Path to SQLite database file
         docs_base: Root directory containing HTML files
         progress_callback: Optional callable(current, total, path) for progress updates
+        exclude_dirs: Root-relative directories whose pages are not indexed
 
     Returns:
         dict with stats: indexed, skipped, errors
@@ -332,7 +335,7 @@ def build_index(
         raise IndexError(f"Documentation base directory not found: {docs_base}")
 
     # Collect all HTML files in deterministic order
-    html_files = sorted(docs_base.rglob("*.html"))
+    html_files = sorted(iter_html_files(docs_base, exclude_dirs))
     if not html_files:
         raise IndexError(f"No HTML files found under {docs_base}")
 
@@ -370,6 +373,10 @@ def build_index(
             cur.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                 ("total_files", str(len(html_files)))
+            )
+            cur.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                ("exclude_dirs", json.dumps(sorted(exclude_dirs)))
             )
 
             # Index each file
@@ -512,6 +519,20 @@ def _current_meta(db_path: Path) -> dict[str, str]:
 def index_is_current(db_path: Path) -> bool:
     """Return whether a local index has the current schema and path format."""
     return bool(_current_meta(db_path))
+
+
+def index_matches_settings(db_path: Path, exclude_dirs: tuple[str, ...]) -> bool:
+    """Return whether an index is current and was built with these excluded directories.
+
+    Everything that builds the index on demand (server startup,
+    ``qt-doc-build-index``, ``qt-doc-search``) rebuilds when this is false, so
+    a changed QT_DOC_EXCLUDE takes effect without ``--force``.
+    """
+    recorded = _current_meta(db_path).get("exclude_dirs")
+    try:
+        return recorded is not None and tuple(json.loads(recorded)) == exclude_dirs
+    except (ValueError, TypeError):
+        return False
 
 
 def index_sections(db_path: Path) -> dict[str, int]:
