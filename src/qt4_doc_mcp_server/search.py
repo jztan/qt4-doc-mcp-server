@@ -100,6 +100,9 @@ KIND_SCORE_FACTORS = {
 
 _MEMBER_LIST_TITLE_RE = re.compile(r"^List of All Members\b", re.IGNORECASE)
 _EXAMPLE_FILE_TITLE_RE = re.compile(r"\bExample File$", re.IGNORECASE)
+# A two-word query ('QWidget setGeometry', 'update() QWidget').
+_TWO_WORD_QUERY_RE = re.compile(r"\s*(\w+)(?:\(\))?\s+(\w+)(?:\(\))?\s*")
+
 # Title suffixes stripped to obtain the documented entity's name.
 _NAME_SUFFIX_RE = re.compile(
     r"\s+(?:(?:Class|Namespace)(?:\s+Reference)?|Module|QML\s+(?:Basic\s+|Value\s+)?Type)$",
@@ -527,7 +530,51 @@ def _quoted_terms_query(terms: List[str], operator: str) -> str:
     return f" {operator} ".join(f'"{term}"' for term in terms)
 
 
-def _fts_query_attempts(query: str) -> List[str]:
+def class_and_member(query: str) -> tuple[str, str] | None:
+    """Return (class, member) for a query naming a class member, or None.
+
+    'QWidget::setGeometry()' names one.  So may 'QWidget setGeometry' and
+    'setGeometry QWidget': two words, the class starting with a capital
+    letter and the member in lower case, as Qt names do.  Topic queries such
+    as 'event loop' or 'Drag Drop' do not fit that shape.  The shape alone
+    is not proof (see _member_query).
+    """
+    owner, sep, rest = query.rpartition("::")
+    if sep:
+        member = re.match(r"\s*(\w+)", rest)
+        return (owner.strip(), member.group(1)) if member else None
+    words = _TWO_WORD_QUERY_RE.fullmatch(query)
+    if not words:
+        return None
+    first, second = words.groups()
+    pairs = [
+        (cls, member)
+        for cls, member in ((first, second), (second, first))
+        if cls[:1].isupper() and member[:1].islower()
+    ]
+    return pairs[0] if len(pairs) == 1 else None
+
+
+def _member_query(
+    con: sqlite3.Connection, query: str
+) -> tuple[tuple[str, str] | None, dict[int, str]]:
+    """Return ((class, member), pages) for a query naming a class member.
+
+    pages is {docs rowid: fragment} for the pages documenting the member (see
+    _member_pages).  A qualified 'Class::member' query is taken as written.
+    A two-word query of that shape ('QWidget setGeometry') counts only when
+    the index documents the member for the class: an anchor on the class
+    page or a link on its member list, not a mention in body text, as in
+    'Qt event'.  Otherwise the result is (None, {}).
+    """
+    named = class_and_member(query.replace('"', " ").strip())
+    pages = _member_pages(con, *named) if named else {}
+    if named and not pages and "::" not in query:
+        return None, {}
+    return named, pages
+
+
+def _fts_query_attempts(query: str, named: tuple[str, str] | None = None) -> List[str]:
     """Return the FTS5 MATCH expressions to try, in order.
 
     Queries that look like FTS5 syntax are tried verbatim first.  Every query
@@ -535,9 +582,10 @@ def _fts_query_attempts(query: str) -> List[str]:
     ``+``, ``:`` or ``-`` can never be parsed as operators: first all terms
     (AND), then any term (OR) when there is more than one.
 
-    For a qualified ``Class::member`` query the all-terms step also matches
-    pages with the class name in their title, because a class page need not
-    mention inherited members (QTcpSocket's page has no ``readyRead``).
+    For a query naming a class member, named is (class, member) (see
+    _member_query) and the all-terms step also matches pages with the class
+    name in their title, because a class page need not mention inherited
+    members (QTcpSocket's page has no ``readyRead``).
     """
     attempts: List[str] = []
     if _is_advanced_query(query):
@@ -545,7 +593,7 @@ def _fts_query_attempts(query: str) -> List[str]:
     terms = _TERM_RE.findall(query)
     if terms:
         all_terms = _quoted_terms_query(terms, "AND")
-        owner_terms = _TERM_RE.findall(query.rsplit("::", 1)[0]) if "::" in query else []
+        owner_terms = _TERM_RE.findall(named[0]) if named else []
         if owner_terms and len(owner_terms) < len(terms):
             owner = _quoted_terms_query(owner_terms, "AND")
             all_terms = f"({all_terms}) OR (title : ({owner}))"
@@ -555,30 +603,24 @@ def _fts_query_attempts(query: str) -> List[str]:
     return attempts
 
 
-def _exact_name_candidates(query: str) -> List[str]:
+def _exact_name_candidates(query: str, named: tuple[str, str] | None = None) -> List[str]:
     """Return normalized names that count as an exact match for a query.
 
-    For a qualified ``Class::member`` query, the class name also counts, so
-    the class reference page is preferred.  Page-type words are dropped the
-    same way they are from titles (see _entity_name), so "QObject Class",
-    "Item QML Type" and "QML Item Element" match by name; a leading "QML" is
-    dropped too, so "QML Item" matches the Item QML type.
+    For a query naming a class member, named is (class, member) (see
+    _member_query) and the class name also counts, so the class reference
+    page is preferred.  Page-type words are dropped the same way they are
+    from titles (see _entity_name), so "QObject Class", "Item QML Type" and
+    "QML Item Element" match by name; a leading "QML" is dropped too, so
+    "QML Item" matches the Item QML type.
     """
     plain = query.replace('"', " ").strip().removesuffix("()")
     candidates = [_name_key(plain), _name_key(_entity_name(plain))]
-    if "::" in plain:
-        candidates.append(_name_key(plain.rsplit("::", 1)[0]))
+    if named:
+        candidates.append(_name_key(named[0]))
     qml = _QML_PREFIX_RE.sub("", plain)
     if qml != plain and not _QT4_QML_TITLE_RE.match(plain):
         candidates.append(_name_key(qml))
     return list(dict.fromkeys(c for c in candidates if c))
-
-
-def _qualified_member(query: str) -> tuple[str, str] | None:
-    """Return (class, member) for a qualified query ('QWidget::setGeometry()')."""
-    owner, sep, rest = query.rpartition("::")
-    member = re.match(r"\s*(\w+)", rest) if sep else None
-    return (owner.strip(), member.group(1)) if member else None
 
 
 def _member_fragment(con: sqlite3.Connection, doc: int, member: str) -> str | None:
@@ -804,9 +846,9 @@ def search(
             '/' always means a section, so 'all/' is a folder named all
 
     Returns:
-        List of SearchResult objects ranked by relevance; for a
-        ``Class::member`` query, or a one-word query naming a global function
-        or macro, the page documenting it has its fragment
+        List of SearchResult objects ranked by relevance; for a query naming
+        a class member (see _member_query), or a one-word query naming a
+        global function or macro, the page documenting it has its fragment
     """
     if not db_path.exists():
         raise SearchUnavailable(f"Search index not found at {db_path}")
@@ -815,18 +857,18 @@ def search(
         return []
 
     query = query.strip()
-    attempts = _fts_query_attempts(query)
-    if not attempts:
-        return []
     advanced = _is_advanced_query(query)
-    exact = _exact_name_candidates(query)
     scoped = scope != "all"
-    sql = _ranking_sql(len(exact), scoped)
-    named = _qualified_member(query)
 
     try:
         con = _open_read_only(db_path)
         try:
+            named, pages = _member_query(con, query)
+            attempts = _fts_query_attempts(query, named)
+            if not attempts:
+                return []
+            exact = _exact_name_candidates(query, named)
+            sql = _ranking_sql(len(exact), scoped)
             rows: list = []
             for number, fts_query in enumerate(attempts, 1):
                 params: list = [*exact, fts_query]
@@ -859,7 +901,7 @@ def search(
             )
             exact_docs = {row[0] for row in rows if row[-1]}
             if named:
-                member, pages = named[1], _member_pages(con, *named)
+                member = named[1]
             else:
                 member, pages = _symbol_pages(con, query, exact_docs)
             results: List[SearchResult] = []

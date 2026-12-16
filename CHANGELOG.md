@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Two-word `Class member` queries (`QWidget setGeometry`, `setGeometry
+  QWidget`: a capitalized class and a lower-case member) are treated like
+  `Class::member` when the index documents that member for the class, as an
+  anchor on its page or a link on its member list: the class reference ranks
+  first, followed by the page documenting the member with its `fragment`.
+  Other queries, such as `event loop` or `Qt event`, rank as plain words
 - MCP server instructions that name the documentation set and tell the model
   to check its APIs with `search_documentation` before answering from memory
 - For a `Class::member` query, `search_documentation` places the page
