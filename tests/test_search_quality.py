@@ -10,8 +10,17 @@ from mcp.server.fastmcp.exceptions import ToolError
 import qt4_doc_mcp_server.search as search_module
 from qt4_doc_mcp_server.config import Settings, ensure_dirs
 from qt4_doc_mcp_server.search import (
+    INDEX_FORMAT_VERSION,
+    KIND_COMPAT,
+    KIND_MEMBERS,
+    KIND_OBSOLETE,
+    KIND_PAGE,
+    KIND_SOURCE,
     _fts_query_attempts,
+    _page_kind,
+    _page_name,
     build_index,
+    index_is_current,
     search,
 )
 from qt4_doc_mcp_server.tools import (
@@ -224,6 +233,73 @@ async def test_tool_punctuated_query_succeeds(qt_settings: Settings) -> None:
     assert "qiodevice.md" in [r["path"] for r in result["results"]]
     result = await search_documentation(query="how to run a script from C++")
     assert result["count"] > 0
+
+
+# --- Page metadata -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "title", "kind"),
+    [
+        ("qobject.md", "QObject Class Reference", KIND_PAGE),
+        ("qobject-members.md", "List of All Members for QObject", KIND_MEMBERS),
+        ("qtcore/qobject-members.md", "List of All Members for QObject", KIND_MEMBERS),
+        ("qsettings-obsolete.md", "Obsolete Members for QSettings", KIND_OBSOLETE),
+        ("qtcore/qobject-obsolete.md", "Obsolete Members for QObject", KIND_OBSOLETE),
+        ("qsettings-qt3.md", "Qt 3 Support Members for QSettings", KIND_COMPAT),
+        ("network-fortuneclient-client-cpp.md", "client.cpp Example File", KIND_SOURCE),
+        ("declarative-x-main-qml.md", "main.qml Example File", KIND_SOURCE),
+        ("network-fortuneclient.md", "Fortune Client Example", KIND_PAGE),
+        ("signalsandslots.md", "Signals & Slots", KIND_PAGE),
+    ],
+)
+def test_page_kind(path: str, title: str, kind: str) -> None:
+    """Pages are classified by Qt naming conventions."""
+    assert _page_kind(path, title) == kind
+
+
+@pytest.mark.parametrize(
+    ("title", "name"),
+    [
+        ("QObject Class Reference", "qobject"),
+        ("QObject Class", "qobject"),
+        ("Item QML Type", "item"),
+        ("QML ListView Element", "listview"),
+        ("QML Basic Type: int", "int"),
+        ("QML Visual Elements", "qml visual elements"),
+        ("QtCore Module", "qtcore"),
+        ("Qt Namespace Reference", "qt"),
+        ("Signals and Slots", "signals and slots"),
+        ("Signals & Slots", "signals and slots"),
+    ],
+)
+def test_page_name(title: str, name: str) -> None:
+    """Entity names strip reference suffixes and treat '&' as 'and'."""
+    assert _page_name(title, KIND_PAGE) == name
+
+
+def test_demoted_pages_have_no_name() -> None:
+    """Demoted page kinds get no name, so no exact-name boost."""
+    assert _page_name("List of All Members for QObject", KIND_MEMBERS) == ""
+
+
+# --- Index versioning ----------------------------------------------------
+
+
+def test_previous_index_format_is_outdated(qt_settings: Settings) -> None:
+    """Indexes built before the schema change must be detected as stale."""
+    db = qt_settings.index_db_path
+    assert index_is_current(db)
+    con = sqlite3.connect(db)
+    try:
+        con.execute(
+            "UPDATE meta SET value = ? WHERE key = 'index_format_version'",
+            (str(int(INDEX_FORMAT_VERSION) - 1),),
+        )
+        con.commit()
+    finally:
+        con.close()
+    assert not index_is_current(db)
 
 
 # --- Missing pages -------------------------------------------------------

@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_documentation` with `section_only` converts only the section to
   Markdown, not the whole page: reading one member of Qt 6's QWidget takes
   about 0.5 s instead of 1 s
+- The search index stores each page's section, page type and entity name.
+  **The index format version is now 2**; existing indexes are reported as
+  outdated, so rebuild them with `qt-doc-build-index`
 
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page

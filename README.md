@@ -157,7 +157,7 @@ Create a `.env` file in the repo root. The helper script writes sensible default
 | --- | --- | --- |
 | `QT_DOC_BASE` | _required_ | Absolute path to one Qt 4.8, Qt 5, or Qt 6 HTML documentation root. The server detects the active docset. |
 | `QT_DOC_STATE_DIR` | `$QT_DOC_BASE/.index` | Optional writable directory for the FTS index and Markdown cache. Use this when the documentation root is read-only. |
-| `PREINDEX_DOCS` | `true` | Build search index automatically at startup if not present. |
+| `PREINDEX_DOCS` | `true` | Build search index automatically at startup if not present. A large docset can take minutes, longer than some MCP clients wait to connect: for those, set `false` and run `qt-doc-build-index` beforehand. |
 | `QT_DOC_NAME` | detected Qt release | Name of the documentation set shown in the tool descriptions, e.g. `Qt4 ABC Custom`. Use it to tell several server instances apart. |
 | `QT_DOC_DESCRIPTION` | _(none)_ | Optional extra text appended to the tool descriptions, e.g. what the docset covers. |
 | `PRECONVERT_MD` | `false` | Warm the Markdown cache automatically at MCP startup. |

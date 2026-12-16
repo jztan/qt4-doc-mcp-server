@@ -236,6 +236,8 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 - Or set `PREINDEX_DOCS=true` in `.env` for automatic build
 - Index typically 20-50MB, contains ~2000-3000 pages
 - Rebuild with `--force` flag if docs are updated
+- Indexes built with an older index format are reported as outdated and must
+  be rebuilt
 
 **Scope Parameter** (future):
 - Currently only `"all"` is supported
