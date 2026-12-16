@@ -27,7 +27,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `path` | string | Yes | - | Root-relative Markdown path, as returned by `search_documentation` (e.g. `qobject.md` in Qt 4, `qtcore/qobject.md` in Qt 5/6) |
+| `path` | string | Yes | - | Root-relative Markdown path, as returned by `search_documentation` (e.g. `qobject.md` in Qt 4, `qtcore/qobject.md` in Qt 5/6). It may end in `#fragment` when `fragment` is not given |
 | `fragment` | string | No | `null` | HTML fragment ID to extract: `#name` for a function or signal (overloads add a number, e.g. `#connect-2`), `#name-prop` for a property, `#details` for the detailed description |
 | `section_only` | boolean | No | `false` | If true, return only the fragment section. A member's `#name` also returns its overloads (`#name-1`, `#name-2`, ...) from the same section of the page; a numbered fragment returns just that overload. A fragment that is not on the page is looked up in the search index: a member documented under another anchor (`#geometry` → `#geometry-prop`) is returned from that section; otherwise the call fails with `FragmentNotFound`, naming the page documenting an inherited member when it is known |
 | `start_index` | integer | No | `0` | Starting character index for pagination |
@@ -121,7 +121,8 @@ Read and convert specific Qt documentation pages to Markdown format.
 - Qt 4 example: `qstring.md`
 - Qt 5/6 Core example: `qtcore/qstring.md`
 - Qt 5/6 global page example: `qtdoc/accessible.md`
-- Pass fragments separately with `fragment: "#details"`
+- A fragment may instead end the path (`qstring.md#details`) when
+  `fragment` is not given
 
 ---
 
@@ -290,7 +291,7 @@ All tools return errors in standard MCP format:
 
 | Code | Cause | Solution |
 |------|-------|----------|
-| `InvalidPath` | A URL, fragment, or malformed document path was supplied | Pass a root-relative Markdown path such as `qtcore/qobject.md` |
+| `InvalidPath` | A URL or malformed document path was supplied | Pass a root-relative Markdown path such as `qtcore/qobject.md` |
 | `NotAllowed` | Path escapes `QT_DOC_BASE` | Use a root-relative document path without `..` |
 | `NotFound` | No page at the path; the message names indexed pages with the same file name (`qwidget.md` → `qtwidgets/qwidget.md`) | Use a path from `search_documentation` results, or one the message names |
 | `FragmentNotFound` | A `section_only` read named a fragment that is not on the page, and the search index does not place the member under another anchor | Read the page the message names for an inherited member, search for `Class::member` to get its fragment, or read the page without `section_only` |

@@ -481,6 +481,18 @@ def test_section_only_numbered_fragment_returns_one_overload(
     assert "Qt 6 third disconnect" not in second
 
 
+def test_read_documentation_accepts_a_fragment_in_the_path(sample_settings: Settings) -> None:
+    """A path copied from a Markdown link ('page.md#anchor') reads that fragment."""
+    configure_from_settings(sample_settings)
+    expected = asyncio.run(
+        read_documentation(_document_path(), fragment="#section", section_only=True)
+    )
+    result = asyncio.run(read_documentation(_document_path() + "#section", section_only=True))
+
+    assert result["markdown"] == expected["markdown"]
+    assert result["path"] == expected["path"]
+
+
 def test_section_only_missing_fragment_raises(overload_settings: Settings) -> None:
     """A section_only read of a fragment not on the page is an error, not the whole page."""
     with pytest.raises(FragmentNotFoundError):

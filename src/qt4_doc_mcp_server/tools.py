@@ -228,7 +228,8 @@ async def read_documentation(
 
     Args:
         path: Root-relative Markdown path as returned by search_documentation,
-            for example 'qobject.md' (Qt 4) or 'qtcore/qobject.md' (Qt 5/6)
+            for example 'qobject.md' (Qt 4) or 'qtcore/qobject.md' (Qt 5/6);
+            it may end in '#fragment' when fragment is not given
         fragment: Optional anchor within the page. Qt pages use '#name' for a
             function or signal (overloads add a number, as in '#name-2'),
             '#name-prop' for a property and '#details' for the detailed
@@ -246,6 +247,11 @@ async def read_documentation(
     """
     settings = _get_settings()
     lru = _get_lru()
+
+    # Links copied from the Markdown carry their fragment in the path.
+    path, _, path_fragment = path.partition("#")
+    if fragment is None and path_fragment:
+        fragment = "#" + path_fragment
 
     located = None
     try:

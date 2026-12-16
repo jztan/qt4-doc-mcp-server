@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `attribution` field, no longer also appended to the Markdown, where it
   took tokens on every read and counted toward `total_length`. Cached pages
   stored with it are converted again
+- `read_documentation` accepts a path ending in `#fragment`, as links in the
+  Markdown are written, instead of rejecting it; an explicit `fragment` wins
 - The `read_documentation` description explains that paths come from search
   results (flat in Qt 4, per module in Qt 5/6), how to continue a long page,
   and how to read one class member with a fragment and `section_only`; its
