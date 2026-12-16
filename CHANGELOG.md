@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a folder called `all` is `all/`
 
 ### Changed
+- The `read_documentation` description explains that paths come from search
+  results (flat in Qt 4, per module in Qt 5/6), how to continue a long page,
+  and how to read one class member with a fragment and `section_only`; its
+  path example no longer gives a Qt 5/6 path for every docset
 - `read_documentation` lists only the links in the returned part of a page,
   each once, instead of every link of the page with every part. A part of a
   large class page (QWidget) shrinks from about 129,000 to about 40,000

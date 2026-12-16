@@ -70,6 +70,8 @@ async def test_tool_descriptions_name_the_docset(qt_settings: Settings) -> None:
     assert descriptions["read_documentation"].startswith(
         "Fetch a page from the local Qt4 ABC Custom documentation"
     )
+    assert "section_only=True" in descriptions["read_documentation"]
+    assert "'#name-prop'" in descriptions["read_documentation"]
 
 
 @pytest.mark.asyncio
