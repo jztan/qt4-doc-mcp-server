@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import sqlite3
 import logging
 from typing import List, Tuple
@@ -37,6 +38,12 @@ META_SCHEMA = (
 
 # Bump when the FTS schema or stored document-path semantics change.
 INDEX_FORMAT_VERSION = "1"
+
+# Queries containing any of these are treated as deliberate FTS5 syntax.
+_ADVANCED_QUERY_RE = re.compile(
+    r'"|\*|\^|[(){}]|\b(?:AND|OR|NOT|NEAR)\b|\b(?:title|headings|body)\s*:'
+)
+_TERM_RE = re.compile(r"\w+")
 
 
 @dataclass
@@ -242,6 +249,35 @@ def index_is_current(db_path: Path) -> bool:
         return False
 
 
+def _is_advanced_query(query: str) -> bool:
+    """Return whether a query appears to use deliberate FTS5 syntax."""
+    return bool(_ADVANCED_QUERY_RE.search(query))
+
+
+def _quoted_terms_query(terms: List[str], operator: str) -> str:
+    """Join word terms as quoted FTS5 strings, immune to operator parsing."""
+    return f" {operator} ".join(f'"{term}"' for term in terms)
+
+
+def _fts_query_attempts(query: str) -> List[str]:
+    """Return the FTS5 MATCH expressions to try, in order.
+
+    Queries that look like FTS5 syntax are tried verbatim first.  Every query
+    then falls back to its word terms, each quoted so that characters such as
+    ``+``, ``:`` or ``-`` can never be parsed as operators: first all terms
+    (AND), then any term (OR) when there is more than one.
+    """
+    attempts: List[str] = []
+    if _is_advanced_query(query):
+        attempts.append(query)
+    terms = _TERM_RE.findall(query)
+    if terms:
+        attempts.append(_quoted_terms_query(terms, "AND"))
+        if len(terms) > 1:
+            attempts.append(_quoted_terms_query(terms, "OR"))
+    return attempts
+
+
 def search(
     db_path: Path,
     query: str,
@@ -249,6 +285,13 @@ def search(
     scope: str = "all"
 ) -> List[SearchResult]:
     """Run a MATCH query and return ranked results with snippets.
+
+    Plain queries are safe for any input: punctuation such as ``C++`` or
+    ``QTcpSocket::readyRead`` is never parsed as FTS5 syntax.  Queries using
+    FTS5 syntax (quoted phrases, AND/OR/NOT, NEAR(), ``prefix*``, column
+    filters such as ``title:``) are run as written, falling back to plain
+    terms if they fail to parse; with no terms (``"`` alone, say) there are
+    no results.
 
     Args:
         db_path: Path to SQLite database
@@ -265,37 +308,51 @@ def search(
     if not query or not query.strip():
         return []
 
+    query = query.strip()
+    attempts = _fts_query_attempts(query)
+    if not attempts:
+        return []
+    advanced = _is_advanced_query(query)
+    # snippet(table, column, prefix, suffix, ellipsis, max_tokens)
+    # Column 2 = body (0=title, 1=headings, 2=body)
+    sql = """
+        SELECT
+            title,
+            path,
+            bm25(docs) as score,
+            snippet(docs, 2, '<b>', '</b>', '…', 10) as context
+        FROM docs
+        WHERE docs MATCH ?
+        ORDER BY bm25(docs) ASC
+        LIMIT ?
+    """
+
     try:
         con = _open_read_only(db_path)
         try:
-            cur = con.cursor()
-
-            # Build FTS5 query - search across title, headings, and body
-            # Use BM25 ranking (default in FTS5)
-            fts_query = query.strip()
-
-            # Execute search with snippet generation
-            # snippet(table, column, prefix, suffix, ellipsis, max_tokens)
-            # Column 2 = body (0=title, 1=headings, 2=body)
-            cur.execute(
-                """
-                SELECT
-                    title,
-                    path,
-                    bm25(docs) as score,
-                    snippet(docs, 2, '<b>', '</b>', '…', 10) as context
-                FROM docs
-                WHERE docs MATCH ?
-                ORDER BY bm25(docs) ASC
-                LIMIT ?
-                """,
-                (fts_query, limit)
-            )
+            rows: list = []
+            for number, fts_query in enumerate(attempts, 1):
+                params: list = [fts_query]
+                params.append(limit)
+                try:
+                    rows = con.execute(sql, params).fetchall()
+                except sqlite3.OperationalError as e:
+                    # Only a query run as written can be malformed; quoted
+                    # terms always parse, so any other failure (a locked
+                    # database, say) is real.  A malformed query with no
+                    # terms to fall back on, such as a stray '"', finds
+                    # nothing.
+                    if not (advanced and number == 1):
+                        raise
+                    logger.debug("FTS query %r failed (%s); falling back", fts_query, e)
+                    continue
+                # An explicit FTS5 query that parsed is authoritative, even if
+                # it found nothing; only the AND-of-terms step widens to OR.
+                if rows or (number == 1 and advanced):
+                    break
 
             results = []
-            for row in cur.fetchall():
-                title, path, score, context = row
-
+            for title, path, score, context in rows:
                 # Clean up context snippet
                 if not context or context.strip() == "":
                     # Fall back to title if no body snippet
@@ -305,7 +362,7 @@ def search(
                     title=title or "Untitled",
                     path=path,
                     score=abs(score),  # BM25 returns negative scores; abs for clarity
-                    context=context
+                    context=context,
                 ))
 
             return results
@@ -319,4 +376,3 @@ def search(
         raise IndexError(f"Search query failed: {e}")
     except Exception as e:
         raise IndexError(f"Search error: {e}")
-
