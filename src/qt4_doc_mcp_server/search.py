@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import os
 import re
 import sqlite3
@@ -22,10 +22,17 @@ from .fetcher import html_to_markdown_path
 logger = logging.getLogger(__name__)
 
 
-# FTS5 schema with unicode61 tokenizer for proper text handling
+# FTS5 schema with unicode61 tokenizer for proper text handling.
+#
+# Only title, headings and body are full-text indexed.  The UNINDEXED columns
+# carry ranking and filtering metadata derived at build time:
+#   section - top-level directory of the page (ROOT_SECTION for root pages)
+#   kind    - page type, see _page_kind()
+#   name    - normalized entity name, used for exact-name boosting
 FTS5_SCHEMA = (
     "CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
     "title, headings, body, path UNINDEXED, "
+    "section UNINDEXED, kind UNINDEXED, name UNINDEXED, "
     "tokenize='unicode61 remove_diacritics 2'"
     ");"
 )
@@ -38,7 +45,31 @@ META_SCHEMA = (
 )
 
 # Bump when the FTS schema or stored document-path semantics change.
-INDEX_FORMAT_VERSION = "1"
+# 2: section/kind/name columns.
+INDEX_FORMAT_VERSION = "2"
+
+# Section label for pages stored directly under the documentation root.
+ROOT_SECTION = "root"
+
+# Page kinds.  "page" is any ordinary page (class reference, guide, example).
+KIND_PAGE = "page"
+KIND_MEMBERS = "members"          # per-class "all members" lists (incl. inherited)
+KIND_OBSOLETE = "obsolete"        # Qt obsolete-member pages
+KIND_COMPAT = "compat"            # Qt 3 support member pages (-qt3)
+KIND_SOURCE = "source"            # file listings (Qt 4 "<file> Example File")
+
+_MEMBER_LIST_TITLE_RE = re.compile(r"^List of All Members\b", re.IGNORECASE)
+_EXAMPLE_FILE_TITLE_RE = re.compile(r"\bExample File$", re.IGNORECASE)
+# Title suffixes stripped to obtain the documented entity's name.
+_NAME_SUFFIX_RE = re.compile(
+    r"\s+(?:(?:Class|Namespace)(?:\s+Reference)?|Module|QML\s+(?:Basic\s+|Value\s+)?Type)$",
+    re.IGNORECASE,
+)
+# Qt 4 QML reference titles: "QML ListView Element", "QML Basic Type: int".
+_QT4_QML_TITLE_RE = re.compile(
+    r"^QML\s+(?:Basic\s+Type:\s*(?P<basic>\S.*)|(?P<element>\S+)\s+Element)$",
+    re.IGNORECASE,
+)
 
 # Queries containing any of these are treated as deliberate FTS5 syntax.
 _ADVANCED_QUERY_RE = re.compile(
@@ -126,6 +157,62 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
     return title, headings_text, body_text
 
 
+def _page_section(document_path: str) -> str:
+    """Return the top-level directory of a document path, or ROOT_SECTION."""
+    parts = PurePosixPath(document_path).parts
+    return parts[0] if len(parts) > 1 else ROOT_SECTION
+
+
+def _page_kind(document_path: str, title: str) -> str:
+    """Classify a page by Qt file-naming and title conventions.
+
+    The rules are generic (no project-specific page names): Qt emits
+    ``<class>-members``, ``-obsolete`` and Qt 3 support (``-qt3``) pages,
+    and Qt 4 lists each example source file on a "<file> Example File" page.
+    """
+    stem = PurePosixPath(document_path).stem
+    if stem.endswith("-members") or _MEMBER_LIST_TITLE_RE.search(title):
+        return KIND_MEMBERS
+    if stem.endswith("-obsolete"):
+        return KIND_OBSOLETE
+    if stem.endswith("-qt3"):
+        return KIND_COMPAT
+    if _EXAMPLE_FILE_TITLE_RE.search(title):
+        return KIND_SOURCE
+    return KIND_PAGE
+
+
+def _name_key(text: str) -> str:
+    """Normalize a title or query for exact-name comparison ("&" == "and")."""
+    return " ".join(text.replace("&", " and ").split()).casefold()
+
+
+def _entity_name(text: str) -> str:
+    """Return a title or query without its page-type words.
+
+    "QObject Class Reference", "Item QML Type" and the Qt 4 forms
+    "QML Item Element" and "QML Basic Type: int" yield "QObject", "Item",
+    "Item" and "int".
+    """
+    qt4_qml = _QT4_QML_TITLE_RE.match(text.strip())
+    if qt4_qml:
+        return qt4_qml.group("basic") or qt4_qml.group("element")
+    return _NAME_SUFFIX_RE.sub("", text)
+
+
+def _page_name(title: str, kind: str) -> str:
+    """Return the normalized entity name a page documents.
+
+    Page-type words are stripped (see _entity_name), so "QObject Class
+    Reference" and "QObject Class" both yield "qobject"; other pages use
+    their full title.
+    Demoted page kinds get no name so they never receive the exact-name boost.
+    """
+    if kind != KIND_PAGE or not title:
+        return ""
+    return _name_key(_entity_name(title))
+
+
 def _remove_db_files(db_path: Path) -> None:
     """Remove an SQLite database with its rollback journal, WAL and shared-memory files."""
     for suffix in ("", "-journal", "-wal", "-shm"):
@@ -210,10 +297,16 @@ def build_index(
                     # root-relative source HTML path.
                     path_rel = html_path.relative_to(docs_base).as_posix()
                     document_path = html_to_markdown_path(path_rel)
+                    section = _page_section(document_path)
+                    kind = _page_kind(document_path, title)
                     cur.execute(
-                        "INSERT INTO docs (title, headings, body, path) "
-                        "VALUES (?, ?, ?, ?)",
-                        (title, headings, body, document_path)
+                        "INSERT INTO docs "
+                        "(title, headings, body, path, section, kind, name) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            title, headings, body, document_path,
+                            section, kind, _page_name(title, kind),
+                        )
                     )
 
                     stats["indexed"] += 1

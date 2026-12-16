@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `QT_DOC_NAME` and `QT_DOC_DESCRIPTION` settings name the documentation set
   in the MCP tool descriptions, so several server instances can be told apart
 
+### Changed
+- The search index stores each page's section, page type and entity name.
+  **The index format version is now 2**; existing indexes are reported as
+  outdated, so rebuild them with `qt-doc-build-index`
+
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page
   when the fragment is not on it: a `FragmentNotFound` error says so
