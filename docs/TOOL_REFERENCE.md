@@ -130,6 +130,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 
 - **BM25 ranking** - Industry-standard relevance algorithm
 - **Safe plain queries** - Punctuation such as `C++` or `QTcpSocket::readyRead` never causes syntax errors
+- **Sections** - Each result names its top-level documentation directory; `scope` can restrict the search to one
 - **Context snippets** - Highlighted excerpts showing match context
 - **Multi-field search** - Searches title, headings, and body text
 - **Configurable limits** - Control result count (default: 10, max: 50)
@@ -141,7 +142,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 |-----------|------|----------|---------|-------------|
 | `query` | string | Yes | - | Search terms; optional FTS5 syntax (see below) |
 | `limit` | integer | No | `10` | Maximum results to return (1-50) |
-| `scope` | string | No | `"all"` | Search scope (currently only `"all"` supported) |
+| `scope` | string | No | `"all"` | `"all"`, or a section name to search only that section (case-insensitive; a trailing `/` always means a directory, so a folder named `all` is `"all/"`). `"api"` and `"guides"` are reserved and not yet supported |
 
 ### Return Value
 
@@ -157,6 +158,8 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 |-------|------|-------------|
 | `title` | string | Page title |
 | `path` | string | Root-relative local documentation path |
+| `section` | string | Top-level directory of the page (`root` for pages at the documentation root), e.g. `qtcore` or `qtnetwork` |
+| `page_type` | string | `page`, `members`, `obsolete`, `compat` or `source` |
 | `score` | float | BM25 relevance score (higher = more relevant) |
 | `context` | string | Snippet with `<b>` tags highlighting matches |
 
@@ -186,18 +189,24 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
       {
         "title": "Signals and Slots",
         "path": "signalsandslots.md",
+        "section": "root",
+        "page_type": "page",
         "score": 12.34,
         "context": "…used for communication between objects. <b>Signals</b> and <b>slots</b> mechanism is a central…"
       },
       {
         "title": "QObject Class Reference",
         "path": "qobject.md",
+        "section": "root",
+        "page_type": "page",
         "score": 8.76,
         "context": "…The QObject class supports <b>signals</b> and <b>slots</b> for inter-object communication…"
       },
       {
         "title": "Signals & Slots",
         "path": "signalsandslots-syntaxes.md",
+        "section": "root",
+        "page_type": "page",
         "score": 7.23,
         "context": "…Connecting <b>signals</b> and <b>slots</b> with different syntaxes…"
       }
@@ -239,10 +248,12 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 - Indexes built with an older index format are reported as outdated and must
   be rebuilt
 
-**Scope Parameter** (future):
-- Currently only `"all"` is supported
-- Planned: `"api"` for class/function docs only
-- Planned: `"guides"` for tutorial/overview pages only
+**Scope Parameter:**
+- `"all"` (the default) searches every section
+- A section name searches only that top-level directory; the tool
+  description names the sections, and an unknown scope fails with an
+  error listing them
+- `"api"` and `"guides"` are reserved for planned page-category filters
 
 ---
 

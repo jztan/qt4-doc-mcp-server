@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 import os
+import json
 import re
 import sqlite3
 import logging
@@ -85,6 +86,8 @@ class SearchResult:
     path: str
     score: float
     context: str
+    section: str = ROOT_SECTION
+    page_type: str = KIND_PAGE
 
 
 class SearchUnavailable(DocumentationError):
@@ -250,6 +253,7 @@ def build_index(
 
     stats = {"indexed": 0, "skipped": 0, "errors": 0}
     build_path = db_path.with_name(db_path.name + ".tmp")
+    sections: dict[str, int] = {}
 
     try:
         # Ensure parent directory exists
@@ -308,12 +312,19 @@ def build_index(
                             section, kind, _page_name(title, kind),
                         )
                     )
+                    sections[section] = sections.get(section, 0) + 1
 
                     stats["indexed"] += 1
 
                 except Exception as e:
                     logger.warning(f"Failed to index {html_path}: {e}")
                     stats["errors"] += 1
+
+            # Record the sections (top-level directories) for scope filtering.
+            cur.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                ("sections", json.dumps(dict(sorted(sections.items()))))
+            )
 
             # Optimize index for better query performance
             logger.info("Optimizing index...")
@@ -365,17 +376,30 @@ def build_index(
         raise IndexError(f"Failed to build index: {e}") from e
 
 
-def index_is_current(db_path: Path) -> bool:
-    """Return whether a local index has the current schema and path format."""
+def _current_meta(db_path: Path) -> dict[str, str]:
+    """Return a current index's meta table, or {} for a missing or outdated index."""
     if not db_path.exists():
-        return False
+        return {}
     try:
         # sqlite3.Connection's context manager does not close the connection.
         with closing(_open_read_only(db_path)) as con:
-            rows = dict(con.execute("SELECT key, value FROM meta"))
-        return rows.get("index_format_version") == INDEX_FORMAT_VERSION
+            meta = dict(con.execute("SELECT key, value FROM meta"))
     except (sqlite3.Error, OSError):
-        return False
+        return {}
+    return meta if meta.get("index_format_version") == INDEX_FORMAT_VERSION else {}
+
+
+def index_is_current(db_path: Path) -> bool:
+    """Return whether a local index has the current schema and path format."""
+    return bool(_current_meta(db_path))
+
+
+def index_sections(db_path: Path) -> dict[str, int]:
+    """Return {section: page count} recorded in a current index, or {}."""
+    try:
+        return dict(json.loads(_current_meta(db_path).get("sections", "{}")))
+    except (ValueError, TypeError):
+        return {}
 
 
 def paths_named(db_path: Path, file_name: str, limit: int = 5) -> List[str]:
@@ -443,7 +467,9 @@ def search(
         db_path: Path to SQLite database
         query: Search query string
         limit: Maximum number of results to return
-        scope: Filter scope - 'all', 'api', or 'guides' (MVP: all only)
+        scope: 'all', or a section name (a top-level documentation directory,
+            or ROOT_SECTION for pages at the documentation root); a trailing
+            '/' always means a section, so 'all/' is a folder named all
 
     Returns:
         List of SearchResult objects ranked by relevance
@@ -459,16 +485,20 @@ def search(
     if not attempts:
         return []
     advanced = _is_advanced_query(query)
+    scoped = scope != "all"
+    scope_clause = "AND section = ?" if scoped else ""
     # snippet(table, column, prefix, suffix, ellipsis, max_tokens)
     # Column 2 = body (0=title, 1=headings, 2=body)
-    sql = """
+    sql = f"""
         SELECT
             title,
             path,
+            section,
+            kind,
             bm25(docs) as score,
             snippet(docs, 2, '<b>', '</b>', '…', 10) as context
         FROM docs
-        WHERE docs MATCH ?
+        WHERE docs MATCH ? {scope_clause}
         ORDER BY bm25(docs) ASC
         LIMIT ?
     """
@@ -479,6 +509,8 @@ def search(
             rows: list = []
             for number, fts_query in enumerate(attempts, 1):
                 params: list = [fts_query]
+                if scoped:
+                    params.append(scope.removesuffix("/"))
                 params.append(limit)
                 try:
                     rows = con.execute(sql, params).fetchall()
@@ -498,7 +530,7 @@ def search(
                     break
 
             results = []
-            for title, path, score, context in rows:
+            for title, path, section, kind, score, context in rows:
                 # Clean up context snippet
                 if not context or context.strip() == "":
                     # Fall back to title if no body snippet
@@ -509,6 +541,8 @@ def search(
                     path=path,
                     score=abs(score),  # BM25 returns negative scores; abs for clarity
                     context=context,
+                    section=section or ROOT_SECTION,
+                    page_type=kind or KIND_PAGE,
                 ))
 
             return results

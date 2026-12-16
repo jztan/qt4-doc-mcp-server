@@ -266,7 +266,7 @@ The tool returns a **dictionary** with the following fields:
 {
   query: string;     // Required: Search terms (optional FTS5 query syntax)
   limit?: number;    // Optional: Max results (default: 10, max: 50)
-  scope?: string;    // Optional: 'all', 'api', or 'guides' (currently 'all' only)
+  scope?: string;    // Optional: 'all' or a section name ('api'/'guides' reserved)
 }
 ```
 
@@ -279,6 +279,8 @@ The tool returns a **dictionary** with the following fields:
   results: Array<{
     title: string;        // Page title
     path: string;         // Root-relative document path
+    section: string;      // Top-level directory, or 'root'
+    page_type: string;    // page | members | obsolete | compat | source
     score: number;        // BM25 relevance score (higher = more relevant)
     context: string;      // Snippet with <b> tag highlighting
   }>

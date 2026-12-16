@@ -110,7 +110,7 @@ def run(argv: list[str] | None = None) -> None:
         except Exception as e:
             logger.warning("Markdown preconversion failed: %s", e)
 
-    # Name the documentation set in the tool descriptions.
+    # After any index build, so sections of a fresh index are described.
     apply_tool_descriptions(settings)
 
     level = settings.mcp_log_level.upper()
