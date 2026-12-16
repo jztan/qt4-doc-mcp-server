@@ -483,6 +483,123 @@ def test_example_files_rank_below_guides(tmp_path: Path) -> None:
     assert {r.page_type for r in results[2:]} == {KIND_SOURCE}
 
 
+# --- Member fragments ----------------------------------------------------
+
+
+@pytest.fixture()
+def member_settings(tmp_path: Path) -> Settings:
+    """Indexed Qt 4 style class pages with member anchors."""
+    root = tmp_path / "docs"
+    _write(root, "qwidget.html", _qt_page(
+        "QWidget Class Reference",
+        '<p>Use <a href="qwidget.html#geometry-prop">setGeometry</a>() to move it.</p>'
+        '<h3 class="fn"><a name="geometry-prop"></a>geometry : QRect</h3><p>Geometry.</p>'
+        '<h3 class="fn"><a name="update"></a>void QWidget::update ()</h3><p>Repaints.</p>',
+    ))
+    _write(root, "qiodevice.html", _qt_page(
+        "QIODevice Class Reference",
+        '<h3 class="fn"><a name="readyRead"></a>void QIODevice::readyRead ()</h3>'
+        "<p>Emitted when data is available. QTcpSocket emits readyRead.</p>",
+    ))
+    _write(root, "qtcpsocket.html", _qt_page(
+        "QTcpSocket Class Reference", "<p>The QTcpSocket class provides a TCP socket.</p>",
+    ))
+    _write(root, "qtcpsocket-members.html", _qt_page(
+        "List of All Members for QTcpSocket",
+        '<ul><li><a href="qiodevice.html#readyRead">readyRead</a>()</li></ul>',
+    ))
+    # QPushButton::clicked is documented on a page that never names QPushButton;
+    # QDialogButtonBox has a clicked signal of its own.
+    _write(root, "qpushbutton.html", _qt_page(
+        "QPushButton Class Reference", "<p>The QPushButton widget provides a command button.</p>",
+    ))
+    _write(root, "qpushbutton-members.html", _qt_page(
+        "List of All Members for QPushButton",
+        '<ul><li><a href="qabstractbutton.html#clicked">clicked</a>()</li></ul>',
+    ))
+    _write(root, "qabstractbutton.html", _qt_page(
+        "QAbstractButton Class Reference",
+        '<h3 class="fn"><a name="clicked"></a>void QAbstractButton::clicked ()</h3>'
+        "<p>This signal is emitted when the button is clicked.</p>",
+    ))
+    _write(root, "qdialogbuttonbox.html", _qt_page(
+        "QDialogButtonBox Class Reference",
+        '<h3 class="fn"><a name="clicked"></a>void QDialogButtonBox::clicked ()</h3>'
+        "<p>Emitted when a QPushButton in the box is clicked.</p>",
+    ))
+    settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, root)
+    configure_from_settings(settings)
+    return settings
+
+
+async def _fragments(query: str) -> dict[str, str | None]:
+    """Return {path: fragment or None} for a search_documentation call."""
+    result = await search_documentation(query=query)
+    return {r["path"]: r.get("fragment") for r in result["results"]}
+
+
+@pytest.mark.asyncio
+async def test_member_query_results_carry_the_member_fragment(member_settings: Settings) -> None:
+    """'Class::member' results point at the member's anchor on their page."""
+    assert (await _fragments("QWidget::update()"))["qwidget.md"] == "#update"
+    # A property access function is documented under the property.
+    assert (await _fragments("QWidget::setGeometry"))["qwidget.md"] == "#geometry-prop"
+    # Only a page that documents the member gets a fragment.
+    inherited = await _fragments("QTcpSocket::readyRead")
+    assert inherited["qtcpsocket.md"] is None
+    assert inherited["qiodevice.md"] == "#readyRead"
+
+
+@pytest.mark.asyncio
+async def test_inherited_member_page_follows_the_class_page(member_settings: Settings) -> None:
+    """The page documenting an inherited member is added below the class page."""
+    result = await search_documentation(query="QPushButton::clicked")
+    found = [(r["path"], r.get("fragment")) for r in result["results"]]
+    assert found[:2] == [("qpushbutton.md", None), ("qabstractbutton.md", "#clicked")]
+    # Another class's member of the same name gets no fragment.
+    assert ("qdialogbuttonbox.md", None) in found
+    scores = [r["score"] for r in result["results"]]
+    assert scores == sorted(scores, reverse=True)
+    # A limit still holds, and a scope leaves out pages from other sections.
+    assert len((await search_documentation(query="QPushButton::clicked", limit=1))["results"]) == 1
+    assert search(member_settings.index_db_path, "QPushButton::clicked", scope="other/") == []
+
+
+@pytest.mark.asyncio
+async def test_member_fragments_come_from_the_index(member_settings: Settings) -> None:
+    """Fragments are looked up in the index, without reading the pages."""
+    (member_settings.qt_doc_base / "qwidget.html").unlink()
+    assert (await _fragments("QWidget::setGeometry"))["qwidget.md"] == "#geometry-prop"
+
+
+def test_member_list_links_to_other_files_are_ignored(tmp_path: Path) -> None:
+    """A member list linking a non-HTML file is still indexed in full."""
+    root = tmp_path / "docs"
+    _write(root, "qfoo.html", _qt_page(
+        "QFoo Class Reference", '<h3 class="fn"><a name="bar"></a>void QFoo::bar ()</h3>',
+    ))
+    _write(root, "qsubfoo.html", _qt_page("QSubFoo Class Reference", "<p>A QFoo.</p>"))
+    _write(root, "qsubfoo-members.html", _qt_page(
+        "List of All Members for QSubFoo",
+        '<ul><li><a href="qfoo.html#bar">bar</a>()</li>'
+        '<li><a href="qsubfoo.cpp#line">source</a></li>'
+        '<li><a href="qfoo.html?view=1#bar">query</a></li></ul>',
+    ))
+    db = tmp_path / "fts.sqlite"
+    assert build_index(db, root)["errors"] == 0
+    assert [(r.path, r.fragment) for r in search(db, "QSubFoo::bar")][:2] == [
+        ("qsubfoo.md", None), ("qfoo.md", "#bar"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_plain_query_results_have_no_fragment(member_settings: Settings) -> None:
+    """Unqualified queries return no fragments."""
+    assert set((await _fragments("QWidget")).values()) == {None}
+
+
 # --- Missing pages -------------------------------------------------------
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+import posixpath
 import os
 import json
 import re
@@ -45,10 +46,26 @@ META_SCHEMA = (
     ");"
 )
 
+# Member anchors of each page, for the fragment of a 'Class::member' result.
+# doc is the page's docs rowid.  Each element id or anchor name has a row
+# with no target; each link to an anchor on the same page has a row (link
+# text, anchor), in document order (id).  Links find members documented
+# under another anchor: Qt 4 documents QWidget::setGeometry under
+# '#geometry-prop'.  Member lists also have a row for each link to an
+# anchor on another indexed page, whose docs rowid is home: they name the
+# page documenting an inherited member.
+ANCHORS_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS anchors ("
+    "id INTEGER PRIMARY KEY, doc INTEGER NOT NULL, name TEXT NOT NULL, "
+    "target TEXT, home INTEGER"
+    ");"
+)
+ANCHORS_INDEX = "CREATE INDEX IF NOT EXISTS anchors_name_doc ON anchors (name, doc);"
+
 # Bump when the FTS schema or stored document-path semantics change, or the
 # indexed text or converted Markdown does: a rebuild also clears the Markdown
 # cache (see cli.build_index_main).
-# 2: section/kind/name columns.
+# 2: section/kind/name columns and member anchors.
 INDEX_FORMAT_VERSION = "2"
 
 # Section label for pages stored directly under the documentation root.
@@ -100,6 +117,7 @@ _ADVANCED_QUERY_RE = re.compile(
     r'"|\*|\^|[(){}]|\b(?:AND|OR|NOT|NEAR)\b|\b(?:title|headings|body)\s*:'
 )
 _TERM_RE = re.compile(r"\w+")
+_WORD_RE = re.compile(r"^\w+$")
 
 
 @dataclass
@@ -111,6 +129,7 @@ class SearchResult:
     context: str
     section: str = ROOT_SECTION
     page_type: str = KIND_PAGE
+    fragment: str | None = None
 
 
 class SearchUnavailable(DocumentationError):
@@ -130,13 +149,45 @@ def _open_read_only(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def _extract_text_content(html: str) -> Tuple[str, str, str]:
-    """Extract title, headings, and body text from HTML.
+def _extract_anchors(soup: BeautifulSoup, page_path: str) -> List[Tuple[str, str | None, str]]:
+    """Return a page's (name, page, anchor) rows for the anchors table.
+
+    page_path is the page's root-relative HTML path.  page is None for an
+    anchor on the page itself, or the root-relative HTML path of the page a
+    link leads to.  Only single-word names and anchors are kept, and only
+    links to HTML pages: a member list may also link a source file.
+    """
+    rows: dict[Tuple[str, str | None, str], None] = {}
+    for el in soup.find_all(True):
+        for attr in ("id", "name") if el.name == "a" else ("id",):
+            value = el.get(attr)
+            if isinstance(value, str) and _WORD_RE.match(value):
+                rows[(value, None, value)] = None
+        href = el.get("href") if el.name == "a" else None
+        if not isinstance(href, str) or "#" not in href or ":" in href:
+            continue
+        page, _, target = href.partition("#")
+        text = el.get_text(strip=True)
+        if not (_WORD_RE.match(text) and re.match(r"^[\w-]+$", target)):
+            continue
+        if page:
+            if PurePosixPath(page).suffix.lower() != ".html":
+                continue
+            page = posixpath.normpath(posixpath.join(posixpath.dirname(page_path), page))
+            if page.startswith("../"):
+                continue
+        rows[(text, None if page in ("", page_path) else page, target)] = None
+    return list(rows)
+
+
+def _extract_text_content(html: str | BeautifulSoup) -> Tuple[str, str, str]:
+    """Extract title, headings, and body text from HTML or a parsed page.
 
     Returns (title, headings_text, body_text).
     Headings are concatenated h1-h6 tags; body is all other text.
+    A parsed page loses its navigation and chrome.
     """
-    soup = BeautifulSoup(html, "lxml")
+    soup = BeautifulSoup(html, "lxml") if isinstance(html, str) else html
 
     # Remove navigation and chrome (same as convert.py).  Qt 5/6 wrap the
     # page body in div.header#qtdocheader, which must be retained.
@@ -278,6 +329,10 @@ def build_index(
     logger.info(f"Building index from {len(html_files)} HTML files")
 
     stats = {"indexed": 0, "skipped": 0, "errors": 0}
+    # Docs rowids by path, and the member-list links to other pages, which
+    # are stored once every page has a rowid.
+    doc_ids: dict[str, int] = {}
+    member_links: list[Tuple[int, str, str, str]] = []
     build_path = db_path.with_name(db_path.name + ".tmp")
     sections: dict[str, int] = {}
 
@@ -295,6 +350,7 @@ def build_index(
             cur = con.cursor()
             cur.execute(FTS5_SCHEMA)
             cur.execute(META_SCHEMA)
+            cur.execute(ANCHORS_SCHEMA)
 
             # Store the schema and document-path format version.
             cur.execute(
@@ -316,7 +372,10 @@ def build_index(
                     html_content = html_path.read_text(encoding="utf-8", errors="replace")
 
                     # Extract content
-                    title, headings, body = _extract_text_content(html_content)
+                    path_rel = html_path.relative_to(docs_base).as_posix()
+                    soup = BeautifulSoup(html_content, "lxml")
+                    anchors = _extract_anchors(soup, path_rel)
+                    title, headings, body = _extract_text_content(soup)
 
                     # Skip if no meaningful content
                     if not title and not body:
@@ -325,7 +384,6 @@ def build_index(
 
                     # Index the public Markdown path corresponding to the
                     # root-relative source HTML path.
-                    path_rel = html_path.relative_to(docs_base).as_posix()
                     document_path = html_to_markdown_path(path_rel)
                     section = _page_section(document_path)
                     kind = _page_kind(document_path, title)
@@ -338,6 +396,22 @@ def build_index(
                             section, kind, _page_name(title, kind),
                         )
                     )
+                    doc = cur.lastrowid
+                    doc_ids[document_path] = doc
+                    cur.executemany(
+                        "INSERT INTO anchors (doc, name, target) VALUES (?, ?, ?)",
+                        [
+                            (doc, name, None if target == name else target)
+                            for name, page, target in anchors
+                            if page is None
+                        ],
+                    )
+                    if kind == KIND_MEMBERS:
+                        member_links.extend(
+                            (doc, name, html_to_markdown_path(page), target)
+                            for name, page, target in anchors
+                            if page is not None
+                        )
                     sections[section] = sections.get(section, 0) + 1
 
                     stats["indexed"] += 1
@@ -351,6 +425,16 @@ def build_index(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                 ("sections", json.dumps(dict(sorted(sections.items()))))
             )
+
+            cur.executemany(
+                "INSERT INTO anchors (doc, name, target, home) VALUES (?, ?, ?, ?)",
+                [
+                    (doc, name, None if target == name else target, doc_ids[page])
+                    for doc, name, page, target in member_links
+                    if page in doc_ids
+                ],
+            )
+            cur.execute(ANCHORS_INDEX)
 
             # Optimize index for better query performance
             logger.info("Optimizing index...")
@@ -502,6 +586,125 @@ def _exact_name_candidates(query: str) -> List[str]:
     return list(dict.fromkeys(c for c in candidates if c))
 
 
+def _qualified_member(query: str) -> tuple[str, str] | None:
+    """Return (class, member) for a qualified query ('QWidget::setGeometry()')."""
+    owner, sep, rest = query.rpartition("::")
+    member = re.match(r"\s*(\w+)", rest) if sep else None
+    return (owner.strip(), member.group(1)) if member else None
+
+
+def _member_fragment(con: sqlite3.Connection, doc: int, member: str) -> str | None:
+    """Return the fragment documenting member on an indexed page, or None.
+
+    doc is the page's docs rowid.  An anchor named after the member is used
+    first ('#connect'), then the first of the page's own links whose text is
+    the member name.
+    """
+    row = con.execute(
+        "SELECT coalesce(target, name) FROM anchors "
+        "WHERE doc = ? AND name = ? AND home IS NULL "
+        "ORDER BY target IS NULL DESC, id LIMIT 1",
+        (doc, member),
+    ).fetchone()
+    return f"#{row[0]}" if row else None
+
+
+def _member_list_path(path: str) -> str:
+    """Return the path of a page's member list (``<page>-members``, as Qt names it)."""
+    page = PurePosixPath(path)
+    return str(page.with_name(f"{page.stem}-members.md"))
+
+
+def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, str]:
+    """Return {docs rowid: fragment} for the pages documenting a class member.
+
+    For each page named cls, that is the page itself if it documents the
+    member, or else the page its member list (see _member_list_path) links
+    the member to: QPushButton::clicked is documented on QAbstractButton's
+    page.
+    """
+    terms = _TERM_RE.findall(cls)
+    if not terms:
+        return {}
+    # The class name in the title condition narrows the match to its pages.
+    in_title = f"title : ({_quoted_terms_query(terms, 'AND')})"
+    pages: dict[int, str] = {}
+    classes = con.execute(
+        "SELECT rowid, path FROM docs WHERE docs MATCH ? AND name = ?",
+        (in_title, _name_key(cls)),
+    ).fetchall()
+    for doc, path in classes:
+        fragment = _member_fragment(con, doc, member)
+        if fragment:
+            pages.setdefault(doc, fragment)
+            continue
+        member_list = con.execute(
+            "SELECT rowid FROM docs WHERE docs MATCH ? AND path = ?",
+            (in_title, _member_list_path(path)),
+        ).fetchone()
+        home = member_list and con.execute(
+            "SELECT home, coalesce(target, name) FROM anchors "
+            "WHERE doc = ? AND name = ? AND home IS NOT NULL ORDER BY id LIMIT 1",
+            (member_list[0], member),
+        ).fetchone()
+        if home:
+            pages.setdefault(home[0], f"#{home[1]}")
+    return pages
+
+
+def _place_member_pages(
+    con: sqlite3.Connection,
+    results: List[SearchResult],
+    docs: List[int],
+    pages: dict[int, str],
+    member: str,
+    position: int,
+    section: str | None,
+) -> None:
+    """Put the pages documenting a queried member at position in results.
+
+    position follows the exact-name matches.  docs holds the results' docs
+    rowids.  A page not among the results is added (QAbstractButton's page
+    need not mention QPushButton); with section, only from that section.  A
+    page placed above others takes the score of the result below it, so
+    scores still never increase down the list.
+    """
+    for doc, fragment in pages.items():
+        if doc in docs:
+            index = docs.index(doc)
+            if index <= position:
+                position = max(position, index + 1)
+                continue
+            result = results.pop(index)
+            docs.pop(index)
+        else:
+            row = con.execute(
+                "SELECT title, path, section, kind, "
+                "snippet(docs, 2, '<b>', '</b>', '…', 10) "
+                "FROM docs WHERE docs MATCH ? AND rowid = ?",
+                (f'"{member}"', doc),
+            ).fetchone()
+            if row is None or (section is not None and row[2] != section):
+                continue
+            title, path, page_section, kind, context = row
+            result = SearchResult(
+                title=title or "Untitled",
+                path=path,
+                score=0.0,
+                context=context or title or "No preview available",
+                section=page_section or ROOT_SECTION,
+                page_type=kind or KIND_PAGE,
+                fragment=fragment,
+            )
+        if position < len(results):
+            result.score = results[position].score
+        elif results:
+            result.score = results[-1].score
+        results.insert(position, result)
+        docs.insert(position, doc)
+        position += 1
+
+
 def _ranking_sql(exact_count: int, scoped: bool) -> str:
     """Build the ranked MATCH query.
 
@@ -517,6 +720,7 @@ def _ranking_sql(exact_count: int, scoped: bool) -> str:
     scope_clause = "AND section = ?" if scoped else ""
     return f"""
         SELECT
+            rowid,
             title,
             path,
             section,
@@ -556,7 +760,8 @@ def search(
             '/' always means a section, so 'all/' is a folder named all
 
     Returns:
-        List of SearchResult objects ranked by relevance
+        List of SearchResult objects ranked by relevance; for a
+        ``Class::member`` query, the page documenting it has its fragment
     """
     if not db_path.exists():
         raise SearchUnavailable(f"Search index not found at {db_path}")
@@ -572,6 +777,7 @@ def search(
     exact = _exact_name_candidates(query)
     scoped = scope != "all"
     sql = _ranking_sql(len(exact), scoped)
+    named = _qualified_member(query)
 
     try:
         con = _open_read_only(db_path)
@@ -606,8 +812,13 @@ def search(
                 (abs(score) for *_, score, _context, is_exact in rows if not is_exact),
                 default=0.0,
             )
-            results = []
-            for title, path, section, kind, score, context, is_exact in rows:
+            if named:
+                member, pages = named[1], _member_pages(con, *named)
+            else:
+                member, pages = "", {}
+            results: List[SearchResult] = []
+            docs: List[int] = []
+            for doc, title, path, section, kind, score, context, is_exact in rows:
                 score = abs(score) + (lift if is_exact else 0.0)
                 # Clean up context snippet
                 if not context or context.strip() == "":
@@ -621,9 +832,17 @@ def search(
                     context=context,
                     section=section or ROOT_SECTION,
                     page_type=kind or KIND_PAGE,
+                    fragment=pages.get(doc),
                 ))
+                docs.append(doc)
 
-            return results
+            if pages:
+                _place_member_pages(
+                    con, results, docs, pages, member,
+                    position=sum(1 for row in rows if row[-1]),
+                    section=scope.removesuffix("/") if scoped else None,
+                )
+            return results[:limit]
 
         finally:
             con.close()

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- For a `Class::member` query, `search_documentation` places the page
+  documenting that member right after the class page, with the member's
+  `fragment` (`QWidget::setGeometry` gives `#geometry-prop` in Qt 4). For an
+  inherited member this is the base class page the class's member list links
+  to (`QPushButton::clicked` is documented by QAbstractButton). The member can
+  then be read directly with `read_documentation` and `section_only`
 - `QT_DOC_NAME` and `QT_DOC_DESCRIPTION` settings name the documentation set
   in the MCP tool descriptions, so several server instances can be told apart
 - `section` and `page_type` fields on `search_documentation` results. A
@@ -37,9 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_documentation` with `section_only` converts only the section to
   Markdown, not the whole page: reading one member of Qt 6's QWidget takes
   about 0.5 s instead of 1 s
-- The search index stores each page's section, page type and entity name.
-  **The index format version is now 2**; existing indexes are reported as
-  outdated, so rebuild them with `qt-doc-build-index`
+- The search index stores each page's section, page type and entity name,
+  and its member anchors. **The index format version is now 2**; existing
+  indexes are reported as outdated, so rebuild them with `qt-doc-build-index`
 - Search ranking weights title matches above headings and body, ranks pages
   whose title names exactly the queried class or topic first (`QML Item`
   matches both the Qt 5/6 `Item QML Type` and the Qt 4 `QML Item Element`),
