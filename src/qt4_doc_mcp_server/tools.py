@@ -381,8 +381,9 @@ async def search_documentation(
 
     Plain words, class names and qualified names (e.g. 'QTcpSocket::readyRead',
     'run a script from C++') are matched as terms; punctuation is ignored.
-    Pages documenting exactly the named class or topic rank first; member
-    lists rank below class references.  Optional FTS5 syntax: "quoted phrase",
+    Pages documenting exactly the named class or topic rank first, then pages
+    with all the words, then pages with only some; member lists rank below
+    class references.  Optional FTS5 syntax: "quoted phrase",
     AND / OR / NOT, NEAR(a b), prefix*, and column filters title: / headings:.
     Read a result with read_documentation, passing its path.  For a
     'Class::member' or 'Class member' query, the page documenting that member

@@ -580,7 +580,8 @@ def _fts_query_attempts(query: str, named: tuple[str, str] | None = None) -> Lis
     Queries that look like FTS5 syntax are tried verbatim first.  Every query
     then falls back to its word terms, each quoted so that characters such as
     ``+``, ``:`` or ``-`` can never be parsed as operators: first all terms
-    (AND), then any term (OR) when there is more than one.
+    (AND), then any term (OR) when there is more than one, which search uses
+    to fill the results the all-terms step leaves short.
 
     For a query naming a class member, named is (class, member) (see
     _member_query) and the all-terms step also matches pages with the class
@@ -835,7 +836,8 @@ def search(
     FTS5 syntax (quoted phrases, AND/OR/NOT, NEAR(), ``prefix*``, column
     filters such as ``title:``) are run as written, falling back to plain
     terms if they fail to parse; with no terms (``"`` alone, say) there are
-    no results.
+    no results.  For plain terms, pages with all of them rank first, and
+    pages with any of them fill the remaining places up to limit.
 
     Args:
         db_path: Path to SQLite database
@@ -870,13 +872,14 @@ def search(
             exact = _exact_name_candidates(query, named)
             sql = _ranking_sql(len(exact), scoped)
             rows: list = []
+            seen: set[int] = set()
             for number, fts_query in enumerate(attempts, 1):
                 params: list = [*exact, fts_query]
                 if scoped:
                     params.append(scope.removesuffix("/"))
                 params.append(limit)
                 try:
-                    rows = con.execute(sql, params).fetchall()
+                    found = con.execute(sql, params).fetchall()
                 except sqlite3.OperationalError as e:
                     # Only a query run as written can be malformed; quoted
                     # terms always parse, so any other failure (a locked
@@ -887,10 +890,17 @@ def search(
                         raise
                     logger.debug("FTS query %r failed (%s); falling back", fts_query, e)
                     continue
+                rows.extend(row for row in found if row[0] not in seen)
+                seen.update(row[0] for row in found)
                 # An explicit FTS5 query that parsed is authoritative, even if
-                # it found nothing; only the AND-of-terms step widens to OR.
-                if rows or (number == 1 and advanced):
+                # it found nothing.  Pages with all the terms come first; pages
+                # with any of them fill the rest ('deprecated QRegExp
+                # replacement' has all three words on one unrelated page).
+                if (number == 1 and advanced) or len(rows) >= limit:
                     break
+            # Exact-name matches lead, whichever step found them.
+            rows.sort(key=lambda row: not row[-1])
+            del rows[limit:]
 
             # BM25 scores are negative; report magnitudes.  Exact-name matches
             # sort first whatever their score, so lift them above the best other
@@ -908,6 +918,9 @@ def search(
             docs: List[int] = []
             for doc, title, path, section, kind, score, context, is_exact in rows:
                 score = abs(score) + (lift if is_exact else 0.0)
+                if results:
+                    # Pages from the any-term step follow the all-terms ones.
+                    score = min(score, results[-1].score)
                 # Clean up context snippet
                 if not context or context.strip() == "":
                     # Fall back to title if no body snippet

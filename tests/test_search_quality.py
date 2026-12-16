@@ -747,6 +747,40 @@ async def test_missing_fragment_names_the_page_documenting_it(member_settings: S
     assert "geometry : QRect" in whole["markdown"]
 
 
+# --- Filling with any-term results ----------------------------------------
+
+
+def test_any_term_results_fill_a_short_all_terms_list(tmp_path: Path) -> None:
+    """Pages with some of the words follow the few pages with all of them."""
+    root = tmp_path / "docs"
+    _write(root, "functions.html", _qt_page(
+        "All Functions", "<p>deprecated QRegExp::exactMatch, replacement() and more.</p>",
+    ))
+    _write(root, "qregexp.html", _qt_page(
+        "QRegExp Class Reference", "<p>QRegExp is deprecated in Qt 6. QRegExp matches.</p>",
+    ))
+    _write(root, "porting.html", _qt_page(
+        "Changes to Qt Core", "<p>QRegularExpression is the replacement for QRegExp.</p>",
+    ))
+    _write(root, "unrelated.html", _qt_page("Unrelated", "<p>Nothing to see.</p>"))
+    db = tmp_path / "fts.sqlite"
+    build_index(db, root)
+
+    results = search(db, "deprecated QRegExp replacement", limit=10)
+    assert results[0].path == "functions.md"
+    assert {r.path for r in results[1:]} == {"qregexp.md", "porting.md"}
+    scores = [r.score for r in results]
+    assert scores == sorted(scores, reverse=True)
+    # The pages with all the words fill the limit alone when they can.
+    assert [r.path for r in search(db, "deprecated QRegExp replacement", limit=1)] == [
+        "functions.md"
+    ]
+    # An explicit FTS5 query is not widened.
+    assert [r.path for r in search(db, "deprecated AND QRegExp AND replacement")] == [
+        "functions.md"
+    ]
+
+
 # --- Missing pages -------------------------------------------------------
 
 

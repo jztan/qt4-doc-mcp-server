@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a folder called `all` is `all/`
 
 ### Changed
+- `search_documentation` fills its results with pages that have any of the
+  query's words when too few have all of them, after those that do:
+  `deprecated QRegExp replacement` found one unrelated page in Qt 6, and now
+  also the QRegExp class and the Qt 6 porting guide
 - `read_documentation` with `section_only` converts only the section to
   Markdown, not the whole page: reading one member of Qt 6's QWidget takes
   about 0.5 s instead of 1 s
