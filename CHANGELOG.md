@@ -56,7 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page
-  when the fragment is not on it: a `FragmentNotFound` error says so
+  when the fragment is not on it. A member documented there under another
+  anchor is returned from that section (`#geometry` in Qt 6 and
+  `#setGeometry` in Qt 4 read `#geometry-prop`), with the anchor in the
+  result's `fragment`; otherwise a `FragmentNotFound` error says so and, for
+  an inherited member, names the page documenting it
 - `read_documentation` of a path with no page names the indexed pages with
   that file name (`qwidget.md` gives `qtwidgets/qwidget.md` in Qt 6) instead
   of the local file it looked for

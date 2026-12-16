@@ -642,14 +642,44 @@ def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, s
             "SELECT rowid FROM docs WHERE docs MATCH ? AND path = ?",
             (in_title, _member_list_path(path)),
         ).fetchone()
-        home = member_list and con.execute(
-            "SELECT home, coalesce(target, name) FROM anchors "
-            "WHERE doc = ? AND name = ? AND home IS NOT NULL ORDER BY id LIMIT 1",
-            (member_list[0], member),
-        ).fetchone()
+        home = member_list and _member_home(con, member_list[0], member)
         if home:
-            pages.setdefault(home[0], f"#{home[1]}")
+            pages.setdefault(*home)
     return pages
+
+
+def _member_home(con: sqlite3.Connection, member_list: int, member: str) -> tuple[int, str] | None:
+    """Return (docs rowid, fragment) a member list links member to, or None."""
+    row = con.execute(
+        "SELECT home, coalesce(target, name) FROM anchors "
+        "WHERE doc = ? AND name = ? AND home IS NOT NULL ORDER BY id LIMIT 1",
+        (member_list, member),
+    ).fetchone()
+    return (row[0], f"#{row[1]}") if row else None
+
+
+def locate_member(db_path: Path, path: str, member: str) -> tuple[str, str] | None:
+    """Return (path, fragment) of the section documenting a page's member.
+
+    The page's own anchors and links come first (Qt 4 documents setGeometry
+    under '#geometry-prop'), then its member list's link, which leads to the
+    page documenting an inherited member.  None if the index has neither.
+    Pages are looked up by path, which is not full-text indexed, so this is
+    meant for the rare read of a fragment missing from its page.
+    """
+    member_list = _member_list_path(path)
+    with closing(_open_read_only(db_path)) as con:
+        docs = dict(con.execute(
+            "SELECT path, rowid FROM docs WHERE path IN (?, ?)", (path, member_list)
+        ))
+        fragment = path in docs and _member_fragment(con, docs[path], member)
+        if fragment:
+            return path, fragment
+        home = member_list in docs and _member_home(con, docs[member_list], member)
+        if not home:
+            return None
+        row = con.execute("SELECT path FROM docs WHERE rowid = ?", (home[0],)).fetchone()
+        return (row[0], home[1]) if row else None
 
 
 def _place_member_pages(
