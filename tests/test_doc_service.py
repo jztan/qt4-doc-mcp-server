@@ -7,6 +7,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from qt4_doc_mcp_server.cache import LRUCache, md_store_meta_path, md_store_path
 from qt4_doc_mcp_server.config import Settings, ensure_dirs, markdown_cache_dir
+from qt4_doc_mcp_server import doc_service
 from qt4_doc_mcp_server.doc_service import get_markdown_for_path
 from qt4_doc_mcp_server.errors import FragmentNotFoundError
 from qt4_doc_mcp_server.cli import warm_md_main
@@ -131,6 +132,24 @@ def test_section_only_includes_section_body(sample_settings: Settings) -> None:
     )
     assert "Section Heading" in doc.markdown
     assert "Section content" in doc.markdown
+
+
+def test_section_only_converts_only_the_section(
+    sample_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A section read does not convert the whole page to Markdown."""
+    converted: list[str] = []
+    convert = doc_service.to_markdown
+
+    def recording(root):
+        converted.append(convert(root))
+        return converted[-1]
+
+    monkeypatch.setattr(doc_service, "to_markdown", recording)
+    get_markdown_for_path(
+        _document_path(), sample_settings, None, fragment="#section", section_only=True
+    )
+    assert len(converted) == 1 and "Section content" in converted[0]
 
 
 def test_section_only_resolves_name_anchor_before_heading(

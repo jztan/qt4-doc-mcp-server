@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so a folder called `all` is `all/`
 
 ### Changed
+- `read_documentation` with `section_only` converts only the section to
+  Markdown, not the whole page: reading one member of Qt 6's QWidget takes
+  about 0.5 s instead of 1 s
 - `read_documentation` accepts a path ending in `#fragment`, as links in the
   Markdown are written, instead of rejecting it; an explicit `fragment` wins
 - The `read_documentation` description explains that paths come from search
