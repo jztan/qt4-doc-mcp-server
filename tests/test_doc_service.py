@@ -187,7 +187,9 @@ def test_read_documentation_returns_section_only(sample_settings: Settings) -> N
     configure_from_settings(sample_settings)
     result_full = asyncio.run(read_documentation(_document_path()))
     result_section = asyncio.run(
-        read_documentation(_document_path(), fragment="#section", section_only=True)
+        read_documentation(
+            _document_path(), fragment="#section", section_only=True, include_links=True
+        )
     )
 
     assert len(result_section["markdown"]) < len(result_full["markdown"])  # smaller slice
@@ -207,13 +209,21 @@ def test_read_documentation_lists_links_of_the_returned_part(tmp_path: Path) -> 
     ensure_dirs(settings)
     configure_from_settings(settings)
 
-    head = asyncio.run(read_documentation("qpaged.md", max_length=200))
+    head = asyncio.run(read_documentation("qpaged.md", max_length=200, include_links=True))
     assert head["links"] == [{"text": "QFirst", "path": "qfirst.md"}]
     total = head["content_info"]["total_length"]
-    tail = asyncio.run(read_documentation("qpaged.md", start_index=total - 200))
+    tail = asyncio.run(read_documentation("qpaged.md", start_index=total - 200, include_links=True))
     assert tail["links"] == [{"text": "QSecond", "path": "sub/qsecond.md#x"}]
-    whole = asyncio.run(read_documentation("qpaged.md", max_length=total))
+    whole = asyncio.run(read_documentation("qpaged.md", max_length=total, include_links=True))
     assert [link["text"] for link in whole["links"]] == ["QFirst", "QSecond"]
+
+
+def test_read_documentation_omits_links_by_default(sample_settings: Settings) -> None:
+    configure_from_settings(sample_settings)
+    result = asyncio.run(read_documentation(_document_path()))
+
+    assert "links" not in result
+    assert "](" in result["markdown"]  # the Markdown keeps its own links
 
 
 def test_read_documentation_applies_default_max_length(tmp_path: Path) -> None:
