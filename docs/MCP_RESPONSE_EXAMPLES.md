@@ -517,7 +517,7 @@ The tool returns a **dictionary** with the following fields:
   "params": {
     "name": "read_documentation",
     "arguments": {
-      "path": "nonexistent.md"
+      "path": "qwidget.md"
     }
   }
 }
@@ -528,7 +528,7 @@ The tool returns a **dictionary** with the following fields:
 {
   "error": {
     "code": "TOOL_ERROR",
-    "message": "NotFound: Documentation file not found: /path/to/docs/nonexistent.html"
+    "message": "NotFound: No page at qwidget.md; pages with that file name: qtwidgets/qwidget.md. Use a path from search_documentation results."
   }
 }
 ```

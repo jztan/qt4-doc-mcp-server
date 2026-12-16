@@ -5,7 +5,13 @@ from pathlib import Path
 from .cache import CachedDoc, LRUCache, md_store_read, md_store_write
 from .config import Settings, markdown_cache_dir
 from .convert import collect_links, extract_main, normalize_links, slice_fragment, to_markdown
-from .errors import DocumentationError, FetchError, FragmentNotFoundError, ParseError
+from .errors import (
+    DocumentationError,
+    FetchError,
+    FragmentNotFoundError,
+    NotFoundError,
+    ParseError,
+)
 from .fetcher import canonicalize_path, load_html, path_to_local_path
 
 
@@ -51,6 +57,9 @@ def get_markdown_for_path(
     try:
         local_path = path_to_local_path(document_path, doc_base)
         html = load_html(local_path)
+    except NotFoundError as exc:
+        # Name the documentation path asked for, not the local file.
+        raise NotFoundError(f"No page at {document_path}") from exc
     except DocumentationError:
         raise
     except Exception as exc:  # pragma: no cover - unexpected loader failure
