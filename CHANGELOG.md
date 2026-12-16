@@ -44,10 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results (flat in Qt 4, per module in Qt 5/6), how to continue a long page,
   and how to read one class member with a fragment and `section_only`; its
   path example no longer gives a Qt 5/6 path for every docset
-- `read_documentation` lists only the links in the returned part of a page,
-  each once, instead of every link of the page with every part. A part of a
-  large class page (QWidget) shrinks from about 129,000 to about 40,000
-  characters
+- `read_documentation` returns the `links` list only when called with
+  `include_links=True`, and then lists only the links in the returned part of
+  a page, each once, instead of every link of the page with every part. The
+  Markdown keeps its links either way. A part of a large class page (QWidget)
+  shrinks from about 129,000 to about 20,000 characters, or about 40,000 with
+  links
 - `read_documentation` with `section_only` converts only the section to
   Markdown, not the whole page: reading one member of Qt 6's QWidget takes
   about 0.5 s instead of 1 s

@@ -23,6 +23,7 @@ Documents are identified by root-relative Markdown paths under `QT_DOC_BASE`, no
   section_only?: boolean;   // Optional: If true, return only the fragment section (with a member's overloads)
   start_index?: number;     // Optional: Character offset for pagination
   max_length?: number;      // Optional: Max characters (default: 20000)
+  include_links?: boolean;  // Optional: If true, add the links array (default: false)
 }
 ```
 
@@ -37,7 +38,7 @@ The tool returns a **dictionary** with the following fields:
   markdown: string;        // Converted Markdown content
   attribution: string;     // GFDL 1.3 license attribution
   fragment?: string;       // section_only read another anchor for a missing member fragment
-  links: Array<
+  links?: Array<           // Only with include_links: true
     | { text: string; path: string }  // Local doc link (may carry "#fragment")
     | { text: string; url: string }   // External link
   >;
@@ -61,7 +62,8 @@ The tool returns a **dictionary** with the following fields:
   "params": {
     "name": "read_documentation",
     "arguments": {
-      "path": "qstring.md"
+      "path": "qstring.md",
+      "include_links": true
     }
   }
 }
@@ -108,7 +110,7 @@ The tool returns a **dictionary** with the following fields:
 - Default `max_length` is 20,000 characters to prevent token limit issues
 - `content_info` is included because content was truncated
 - Internal links carry a root-relative `path` usable directly in the next `read_documentation` call; external links keep a `url` field instead
-- Links array allows easy navigation without parsing Markdown; it lists only the links in the returned part of the page, each once
+- The `links` array is returned only with `include_links: true`; it allows navigation without parsing Markdown and lists only the links in the returned part of the page, each once. Without it, the Markdown still carries its links, relative to the page
 
 ---
 
@@ -123,7 +125,8 @@ The tool returns a **dictionary** with the following fields:
     "arguments": {
       "path": "qstring.md",
       "start_index": 20000,
-      "max_length": 20000
+      "max_length": 20000,
+      "include_links": true
     }
   }
 }
@@ -176,7 +179,8 @@ The tool returns a **dictionary** with the following fields:
     "arguments": {
       "path": "qstring.md",
       "fragment": "#public-functions",
-      "section_only": true
+      "section_only": true,
+      "include_links": true
     }
   }
 }
@@ -209,7 +213,7 @@ The tool returns a **dictionary** with the following fields:
 - `section_only: true` returns ONLY the specified section
 - Fragments are passed separately; the `path` itself must not contain `#`
 - Fragment requests **bypass cache** (intentional design)
-- Links are still extracted from the section
+- With `include_links: true`, the links listed are those in the section
 
 ---
 
@@ -223,7 +227,8 @@ The tool returns a **dictionary** with the following fields:
     "name": "read_documentation",
     "arguments": {
       "path": "qwidget.md",
-      "max_length": 5000
+      "max_length": 5000,
+      "include_links": true
     }
   }
 }
@@ -581,7 +586,7 @@ MCP Tool (read_documentation or search_documentation)
      ↓
 [Apply Pagination] → Truncate if needed
      ↓
-[Format Response] → Add attribution, links, content_info
+[Format Response] → Add attribution, content_info and, with include_links, links
      ↓
 Client Response (JSON)
 ```
@@ -609,7 +614,9 @@ Client Response (JSON)
 
 ```python
 # tools.py: _format_result
-def _format_result(doc: CachedDoc, *, start_index, max_length) -> dict:
+def _format_result(
+    doc: CachedDoc, *, start_index, max_length, include_links
+) -> dict:
     # 1. Get markdown from CachedDoc
     markdown = doc.markdown
     total_length = len(markdown)
@@ -626,8 +633,9 @@ def _format_result(doc: CachedDoc, *, start_index, max_length) -> dict:
         "path": doc.path,                # Normalized root-relative path
         "markdown": markdown,            # Converted Markdown
         "attribution": "Content © ...",  # GFDL 1.3 notice
-        "links": [dict(link) for link in doc.links],  # Extracted links
     }
+    if include_links:  # Only the links in the returned Markdown
+        result["links"] = links_in_markdown(markdown, doc.path, doc.links)
 
     # 4. Add pagination metadata if truncated
     if truncated or start_index or max_length:

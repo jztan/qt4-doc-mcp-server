@@ -19,7 +19,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 
 - **Fragment extraction** - Extract specific sections using `#fragment` syntax (`#details`, `#public-functions`, etc.)
 - **Pagination** - Control output size with `start_index` and `max_length` parameters
-- **Normalized links** - Internal links converted to root-relative local paths
+- **Normalized links** - Internal links converted to local Markdown paths; with `include_links`, also listed with root-relative paths
 - **GFDL attribution** - The Qt documentation's GFDL 1.3 notice, in `attribution`, not in the Markdown
 - **Section-only mode** - Return just the requested fragment without full page context
 
@@ -32,6 +32,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 | `section_only` | boolean | No | `false` | If true, return only the fragment section. A member's `#name` also returns its overloads (`#name-1`, `#name-2`, ...) from the same section of the page; a numbered fragment returns just that overload. A fragment that is not on the page is looked up in the search index: a member documented under another anchor (`#geometry` → `#geometry-prop`) is returned from that section; otherwise the call fails with `FragmentNotFound`, naming the page documenting an inherited member when it is known |
 | `start_index` | integer | No | `0` | Starting character index for pagination |
 | `max_length` | integer | No | `20000` | Maximum characters to return |
+| `include_links` | boolean | No | `false` | If true, add `links`: the links in the returned `markdown` with root-relative paths |
 
 ### Return Value
 
@@ -40,7 +41,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 | `title` | string | Page title extracted from HTML |
 | `path` | string | Normalized root-relative local document path |
 | `markdown` | string | Converted Markdown content |
-| `links` | array | Links in the returned `markdown`, each listed once. Local links use `text` and `path`; external links use `text` and `url` |
+| `links` | array | Only with `include_links`: links in the returned `markdown`, each listed once. Local links use `text` and `path`; external links use `text` and `url` |
 | `attribution` | string | GFDL 1.3 license notice, returned beside the Markdown |
 | `fragment` | string | Only when `section_only` read a different fragment from the one given: the anchor of the section returned |
 | `content_info` | object | Pagination metadata (only when truncated) |
@@ -65,7 +66,8 @@ Read and convert specific Qt documentation pages to Markdown format.
       "path": "qstring.md",
       "fragment": "#details",
       "section_only": true,
-      "max_length": 2000
+      "max_length": 2000,
+      "include_links": true
     }
   }
 }

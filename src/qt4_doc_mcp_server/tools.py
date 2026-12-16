@@ -146,7 +146,13 @@ def _get_lru() -> LRUCache:
     return _md_lru
 
 
-def _format_result(doc: CachedDoc, *, start_index: int | None, max_length: int | None) -> dict:
+def _format_result(
+    doc: CachedDoc,
+    *,
+    start_index: int | None,
+    max_length: int | None,
+    include_links: bool,
+) -> dict:
     markdown = doc.markdown
     total_length = len(markdown)
     truncated = False
@@ -164,10 +170,11 @@ def _format_result(doc: CachedDoc, *, start_index: int | None, max_length: int |
         "title": doc.title,
         "path": doc.path,
         "markdown": markdown,
-        "links": links_in_markdown(markdown, doc.path, doc.links),
     }
     if doc.attribution:
         result["attribution"] = doc.attribution
+    if include_links:
+        result["links"] = links_in_markdown(markdown, doc.path, doc.links)
     
     # Add pagination metadata when content is truncated
     if truncated or start_index is not None or max_length is not None:
@@ -188,6 +195,7 @@ async def read_documentation(
     section_only: bool = False,
     start_index: int | None = None,
     max_length: int | None = None,
+    include_links: bool = False,
 ) -> dict:
     """Fetch a page from the active local Qt documentation set and return Markdown.
 
@@ -211,10 +219,13 @@ async def read_documentation(
         section_only: If True with fragment, return only that section
         start_index: Character offset to start from (for pagination)
         max_length: Maximum characters to return (defaults to configured limit)
-    
+        include_links: If True, also list the links in the returned Markdown
+            with root-relative paths; links in the Markdown itself are
+            relative to the page
+
     Returns:
-        Dictionary with title, path, markdown, links, pagination info and
-        the fragment read when it differs from the one given
+        Dictionary with title, path, markdown, pagination info, the fragment
+        read when it differs from the one given and, with include_links, links
     """
     settings = _get_settings()
     lru = _get_lru()
@@ -250,7 +261,12 @@ async def read_documentation(
     if effective_max_length is None:
         effective_max_length = settings.default_max_markdown_length
 
-    result = _format_result(doc, start_index=start_index, max_length=effective_max_length)
+    result = _format_result(
+        doc,
+        start_index=start_index,
+        max_length=effective_max_length,
+        include_links=include_links,
+    )
     if located:
         result["fragment"] = located
     return result
