@@ -304,7 +304,10 @@ async def search_documentation(
     Pages documenting exactly the named class or topic rank first; member
     lists rank below class references.  Optional FTS5 syntax: "quoted phrase",
     AND / OR / NOT, NEAR(a b), prefix*, and column filters title: / headings:.
-    Read a result with read_documentation, passing its path.
+    Read a result with read_documentation, passing its path.  For a
+    'Class::member' query, the page documenting that member follows the class
+    page, a base class's page for an inherited member, and has a 'fragment':
+    pass it too, with section_only=True, to read just the member.
 
     Args:
         query: Search terms
@@ -316,7 +319,8 @@ async def search_documentation(
 
     Returns:
         Dictionary with results array containing title, path, section,
-        page_type, score, and context snippet
+        page_type, score, context snippet and, for a 'Class::member' query,
+        the fragment on the page documenting the member
     """
     settings = _get_settings()
 
@@ -340,18 +344,22 @@ async def search_documentation(
             scope=scope,
         )
 
+        items = []
+        for r in results:
+            item = {
+                "title": r.title,
+                "path": r.path,
+                "section": r.section,
+                "page_type": r.page_type,
+                "score": r.score,
+                "context": r.context,
+            }
+            if r.fragment:
+                item["fragment"] = r.fragment
+            items.append(item)
+
         return {
-            "results": [
-                {
-                    "title": r.title,
-                    "path": r.path,
-                    "section": r.section,
-                    "page_type": r.page_type,
-                    "score": r.score,
-                    "context": r.context,
-                }
-                for r in results
-            ],
+            "results": items,
             "query": query,
             "count": len(results),
         }
