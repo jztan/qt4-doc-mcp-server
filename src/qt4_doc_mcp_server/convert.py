@@ -1,20 +1,18 @@
 """HTML extraction, link normalization, section slicing, and HTML→Markdown.
 
-This module uses BeautifulSoup and markdownify when available; otherwise
-falls back to a simple text converter. See DESIGN.md for detailed rules.
+This module parses pages with BeautifulSoup and converts them to Markdown
+with markdownify. See DESIGN.md for detailed rules.
 """
 from __future__ import annotations
 
 from typing import TypedDict, List
 from urllib.parse import urljoin, urlparse, urlunparse
 
+import markdownify
+from bs4 import BeautifulSoup
+
 from .errors import DocumentationError
 from .fetcher import canonicalize_path, html_to_markdown_path
-
-try:
-    from bs4 import BeautifulSoup
-except Exception:  # pragma: no cover - optional dep
-    BeautifulSoup = None  # type: ignore
 
 
 class ConversionResult(TypedDict):
@@ -24,8 +22,6 @@ class ConversionResult(TypedDict):
 
 
 def _get_soup(html: str):
-    if BeautifulSoup is None:
-        return None
     # Prefer lxml if present
     parser = "lxml"
     try:
@@ -35,19 +31,8 @@ def _get_soup(html: str):
 
 
 def extract_main(html: str):
-    """Return (soup, main_element, title).
-
-    If BeautifulSoup is unavailable, returns (None, None, simple_title).
-    """
+    """Return (soup, main_element, title)."""
     soup = _get_soup(html)
-    if soup is None:
-        # crude title extraction
-        title = ""
-        start = html.lower().find("<title>")
-        end = html.lower().find("</title>")
-        if start != -1 and end != -1 and end > start:
-            title = html[start + 7 : end].strip()
-        return None, None, title
 
     # Strip common chrome.  Qt 5/6 place the actual page body inside
     # div.header#qtdocheader, so only remove header elements that do not
@@ -87,9 +72,6 @@ def normalize_links(root, document_path: str) -> List[dict]:
     direct use with ``read_documentation``.
     """
     links: List[dict] = []
-    if root is None or BeautifulSoup is None:
-        return links
-
     base_url = "https://local.invalid/" + document_path
     for a in root.find_all("a"):
         href = a.get("href")
@@ -139,8 +121,6 @@ def collect_links(root, document_path: str) -> List[dict]:
     normalized by ``normalize_links`` (running that again would fail on the
     converted ``.md`` hrefs)."""
     links: List[dict] = []
-    if root is None or BeautifulSoup is None:
-        return links
     base_url = "https://local.invalid/" + document_path
     for a in root.find_all("a"):
         href = a.get("href")
@@ -158,7 +138,7 @@ def _heading_level(tag) -> int | None:
 
 
 def slice_fragment(soup, root, fragment: str | None, section_only: bool):
-    if not fragment or root is None or BeautifulSoup is None:
+    if not fragment:
         return root
     frag = fragment.lstrip("#")
     target = root.find(id=frag)
@@ -192,18 +172,5 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     return wrapper
 
 
-def _to_markdown_fallback(root) -> str:
-    # Strip tags crudely
-    txt = root.get_text("\n" if hasattr(root, "get_text") else " ", strip=True)
-    return txt
-
-
 def to_markdown(root) -> str:
-    if root is None:
-        return ""
-    try:
-        import markdownify
-
-        return markdownify.markdownify(str(root), heading_style="ATX")
-    except Exception:  # pragma: no cover - optional dep fallback
-        return _to_markdown_fallback(root)
+    return markdownify.markdownify(str(root), heading_style="ATX")
