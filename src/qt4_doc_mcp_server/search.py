@@ -62,6 +62,13 @@ ANCHORS_SCHEMA = (
 )
 ANCHORS_INDEX = "CREATE INDEX IF NOT EXISTS anchors_name_doc ON anchors (name, doc);"
 
+# A one-word query naming an anchor on at most this many pages is taken as a
+# symbol those pages document: Qt documents global functions and macros such
+# as qobject_cast and Q_OBJECT on a class or header page, under an anchor
+# named after them.  Member names are anchors on many pages ('size').
+MAX_SYMBOL_PAGES = 3
+_SYMBOL_QUERY_RE = re.compile(r"^(\w+)(?:\(\))?$")
+
 # Bump when the FTS schema or stored document-path semantics change, or the
 # indexed text or converted Markdown does: a rebuild also clears the Markdown
 # cache (see cli.build_index_main).
@@ -648,6 +655,32 @@ def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, s
     return pages
 
 
+def _symbol_pages(
+    con: sqlite3.Connection, query: str, named_pages: set[int]
+) -> tuple[str | None, dict[int, str]]:
+    """Return (symbol, {docs rowid: fragment}) for a one-word symbol query.
+
+    The pages are those with an anchor named after the query, when there are
+    at most MAX_SYMBOL_PAGES of them; otherwise (None, {}).  named_pages,
+    the docs rowids of pages named after the query, are about it rather than
+    a symbol on it (QWidget's constructor is '#QWidget') and get no fragment.
+    """
+    word = _SYMBOL_QUERY_RE.match(query)
+    if not word:
+        return None, {}
+    symbol = word.group(1)
+    docs = [
+        doc for (doc,) in con.execute(
+            "SELECT doc FROM anchors "
+            "WHERE name = ? AND target IS NULL AND home IS NULL ORDER BY id LIMIT ?",
+            (symbol, MAX_SYMBOL_PAGES + 1),
+        )
+    ]
+    if not docs or len(docs) > MAX_SYMBOL_PAGES:
+        return None, {}
+    return symbol, {doc: f"#{symbol}" for doc in docs if doc not in named_pages}
+
+
 def _member_home(con: sqlite3.Connection, member_list: int, member: str) -> tuple[int, str] | None:
     """Return (docs rowid, fragment) a member list links member to, or None."""
     row = con.execute(
@@ -693,7 +726,8 @@ def _place_member_pages(
 ) -> None:
     """Put the pages documenting a queried member at position in results.
 
-    position follows the exact-name matches.  docs holds the results' docs
+    position follows the exact-name matches (for a symbol, those whose
+    title has the query in its case).  docs holds the results' docs
     rowids.  A page not among the results is added (QAbstractButton's page
     need not mention QPushButton); with section, only from that section.  A
     page placed above others takes the score of the result below it, so
@@ -791,7 +825,8 @@ def search(
 
     Returns:
         List of SearchResult objects ranked by relevance; for a
-        ``Class::member`` query, the page documenting it has its fragment
+        ``Class::member`` query, or a one-word query naming a global function
+        or macro, the page documenting it has its fragment
     """
     if not db_path.exists():
         raise SearchUnavailable(f"Search index not found at {db_path}")
@@ -842,10 +877,11 @@ def search(
                 (abs(score) for *_, score, _context, is_exact in rows if not is_exact),
                 default=0.0,
             )
+            exact_docs = {row[0] for row in rows if row[-1]}
             if named:
                 member, pages = named[1], _member_pages(con, *named)
             else:
-                member, pages = "", {}
+                member, pages = _symbol_pages(con, query, exact_docs)
             results: List[SearchResult] = []
             docs: List[int] = []
             for doc, title, path, section, kind, score, context, is_exact in rows:
@@ -867,9 +903,24 @@ def search(
                 docs.append(doc)
 
             if pages:
+                position = len(exact_docs)
+                if not named:
+                    # A symbol is matched in its own case ('qDebug'); a page
+                    # named after the query regardless of case ('QDebug Class
+                    # Reference') stays above it only in that case too.
+                    # Those in its case lead the exact-name matches, whatever
+                    # their scores, so the symbol goes right after them.
+                    same_case = re.compile(rf"(?<!\w){re.escape(member)}(?!\w)")
+                    exact = sorted(
+                        zip(results[:position], docs[:position]),
+                        key=lambda pair: not same_case.search(pair[0].title),
+                    )
+                    results[:position] = [r for r, _ in exact]
+                    docs[:position] = [d for _, d in exact]
+                    position = sum(1 for r, _ in exact if same_case.search(r.title))
                 _place_member_pages(
                     con, results, docs, pages, member,
-                    position=sum(1 for row in rows if row[-1]),
+                    position=position,
                     section=scope.removesuffix("/") if scoped else None,
                 )
             return results[:limit]

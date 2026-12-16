@@ -346,7 +346,9 @@ async def search_documentation(
     Read a result with read_documentation, passing its path.  For a
     'Class::member' query, the page documenting that member follows the class
     page, a base class's page for an inherited member, and has a 'fragment':
-    pass it too, with section_only=True, to read just the member.
+    pass it too, with section_only=True, to read just the member.  So does
+    the page documenting a global function or macro named by a one-word
+    query ('qobject_cast', 'Q_OBJECT').
 
     Args:
         query: Search terms
@@ -358,8 +360,8 @@ async def search_documentation(
 
     Returns:
         Dictionary with results array containing title, path, section,
-        page_type, score, context snippet and, for a 'Class::member' query,
-        the fragment on the page documenting the member
+        page_type, score, context snippet and, for a 'Class::member' or
+        symbol query, the fragment on the page documenting it
     """
     settings = _get_settings()
 

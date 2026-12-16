@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inherited member this is the base class page the class's member list links
   to (`QPushButton::clicked` is documented by QAbstractButton). The member can
   then be read directly with `read_documentation` and `section_only`
+- A one-word `search_documentation` query naming a global function or macro
+  (`qobject_cast`, `Q_OBJECT`, `QStringLiteral`) places the class or header
+  page documenting it first, after any page named after the query in the
+  query's own case, with its `fragment` (`qDebug` gives the qDebug() function
+  before the QDebug class): such a name is an anchor on at most three pages
 - `QT_DOC_NAME` and `QT_DOC_DESCRIPTION` settings name the documentation set
   in the MCP tool descriptions, so several server instances can be told apart
 - `section` and `page_type` fields on `search_documentation` results. A
