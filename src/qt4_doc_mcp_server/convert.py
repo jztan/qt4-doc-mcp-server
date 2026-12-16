@@ -21,18 +21,9 @@ class ConversionResult(TypedDict):
     links: List[dict]
 
 
-def _get_soup(html: str):
-    # Prefer lxml if present
-    parser = "lxml"
-    try:
-        return BeautifulSoup(html, parser)
-    except Exception:
-        return BeautifulSoup(html, "html.parser")
-
-
 def extract_main(html: str):
     """Return (soup, main_element, title)."""
-    soup = _get_soup(html)
+    soup = BeautifulSoup(html, "lxml")
 
     # Strip common chrome.  Qt 5/6 place the actual page body inside
     # div.header#qtdocheader, so only remove header elements that do not
