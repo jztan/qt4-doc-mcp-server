@@ -128,7 +128,9 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 
 ### Features
 
-- **BM25 ranking** - Industry-standard relevance algorithm
+- **BM25 ranking** - Title matches weigh more than headings and body text
+- **Exact-name boost** - The page documenting exactly the queried class or topic ranks first
+- **Page-type demotion** - Member lists, obsolete/Qt 3 member pages and Qt 4 example file listings rank below class references
 - **Safe plain queries** - Punctuation such as `C++` or `QTcpSocket::readyRead` never causes syntax errors
 - **Sections** - Each result names its top-level documentation directory; `scope` can restrict the search to one
 - **Context snippets** - Highlighted excerpts showing match context
@@ -160,7 +162,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 | `path` | string | Root-relative local documentation path |
 | `section` | string | Top-level directory of the page (`root` for pages at the documentation root), e.g. `qtcore` or `qtnetwork` |
 | `page_type` | string | `page`, `members`, `obsolete`, `compat` or `source` |
-| `score` | float | BM25 relevance score (higher = more relevant) |
+| `score` | float | Kind-weighted BM25 relevance score (higher = more relevant) |
 | `context` | string | Snippet with `<b>` tags highlighting matches |
 
 ### Example Request
@@ -230,9 +232,13 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
   retried as plain terms
 
 **Result Ordering:**
-- Results sorted by BM25 score (descending)
-- Score reflects relevance based on term frequency and document length
-- Title matches typically score higher than body matches
+- Pages whose title names exactly the query (`QObject` → *QObject Class
+  Reference*; for `Class::member`, the class) come first
+- Then by BM25 score with title > headings > body weighting, multiplied by a
+  page-type factor that demotes member lists, obsolete/Qt 3 member pages
+  and Qt 4 example file listings
+- `score` is that weighted value; exact-name matches have the best other
+  result's score added, so `score` never increases down the list
 
 **Context Snippets:**
 - Maximum ~10 words around each match

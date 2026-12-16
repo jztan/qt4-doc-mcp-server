@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The search index stores each page's section, page type and entity name.
   **The index format version is now 2**; existing indexes are reported as
   outdated, so rebuild them with `qt-doc-build-index`
+- Search ranking weights title matches above headings and body, ranks pages
+  whose title names exactly the queried class or topic first (`QML Item`
+  matches both the Qt 5/6 `Item QML Type` and the Qt 4 `QML Item Element`),
+  and demotes member lists (`-members`), obsolete and Qt 3 support pages,
+  and Qt 4 example file listings (`main.cpp Example File`), which
+  previously outranked class reference pages. `score` still decreases down
+  the results, so sorting by it keeps this order
 
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page

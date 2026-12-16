@@ -17,6 +17,7 @@ from qt4_doc_mcp_server.search import (
     KIND_PAGE,
     KIND_SOURCE,
     ROOT_SECTION,
+    _exact_name_candidates,
     _fts_query_attempts,
     _page_kind,
     _page_name,
@@ -195,7 +196,7 @@ def test_query_attempts_quote_plain_terms() -> None:
     """Plain queries become quoted AND, then OR, term queries."""
     assert _fts_query_attempts("C++") == ['"C"']
     assert _fts_query_attempts("QTcpSocket::readyRead") == [
-        '"QTcpSocket" AND "readyRead"',
+        '("QTcpSocket" AND "readyRead") OR (title : ("QTcpSocket"))',
         '"QTcpSocket" OR "readyRead"',
     ]
     assert _fts_query_attempts("a b") == ['"a" AND "b"', '"a" OR "b"']
@@ -232,7 +233,7 @@ async def test_tool_punctuated_query_succeeds(qt_settings: Settings) -> None:
     """The MCP tool accepts punctuated queries without a ToolError."""
     configure_from_settings(qt_settings)
     result = await search_documentation(query="QTcpSocket::readyRead")
-    assert "qiodevice.md" in [r["path"] for r in result["results"]]
+    assert result["results"][0]["path"] == "qtcpsocket.md"
     result = await search_documentation(query="how to run a script from C++")
     assert result["count"] > 0
 
@@ -375,6 +376,108 @@ async def test_tool_scope_reaches_a_folder_named_all(tmp_path: Path) -> None:
 def test_index_sections_of_missing_index(tmp_path: Path) -> None:
     """index_sections is empty for a missing index."""
     assert index_sections(tmp_path / "missing.sqlite") == {}
+
+
+# --- Ranking -------------------------------------------------------------
+
+
+def test_qt_class_outranks_members_obsolete_and_qt3(qt_settings: Settings) -> None:
+    """A Qt class page outranks member, obsolete and Qt 3 pages."""
+    paths = _paths(qt_settings.index_db_path, "QObject", limit=10)
+    assert paths[0] == "qobject.md"
+    for demoted in ("qobject-members.md", "qsignalmapper-members.md",
+                    "qobject-obsolete.md", "qobject-qt3.md"):
+        assert paths.index(demoted) > 0
+
+
+@pytest.mark.parametrize("query", ["QObject", "QTcpSocket::readyRead", "QNetworkAccessManager"])
+def test_scores_follow_result_order(qt_settings: Settings, query: str) -> None:
+    """Sorting results by score keeps the ranked order."""
+    scores = [r.score for r in search(qt_settings.index_db_path, query, limit=20)]
+    assert len(scores) > 1
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_member_lists_still_findable(qt_settings: Settings) -> None:
+    """Demotion lowers member lists but does not remove them."""
+    paths = _paths(qt_settings.index_db_path, "QObject", limit=20)
+    assert "qobject-members.md" in paths
+
+
+def test_guide_title_match_ranks_first(qt_settings: Settings) -> None:
+    """A guide whose title equals the query ranks first."""
+    assert _paths(qt_settings.index_db_path, "signals and slots")[0] == "signalsandslots.md"
+
+
+def test_qualified_member_query_finds_class_page(qt_settings: Settings) -> None:
+    """'Class::member' finds the class reference page first."""
+    paths = _paths(qt_settings.index_db_path, "QTcpSocket::readyRead")
+    assert paths[0] == "qtcpsocket.md"
+
+
+@pytest.mark.parametrize(
+    ("query", "names"),
+    [
+        ("QObject", ["qobject"]),
+        ("QObject Class", ["qobject class", "qobject"]),
+        ("QTcpSocket::readyRead()", ["qtcpsocket::readyread", "qtcpsocket"]),
+        ("QML Item", ["qml item", "item"]),
+        ("Item QML Type", ["item qml type", "item"]),
+        ("QML ListView Element", ["qml listview element", "listview"]),
+    ],
+)
+def test_exact_name_candidates(query: str, names: list[str]) -> None:
+    """Queries match page names with page-type words and a leading QML dropped."""
+    assert _exact_name_candidates(query) == names
+
+
+def test_qml_type_query_finds_qml_type_page(tmp_path: Path) -> None:
+    """'QML Item' finds the Item QML type before pages that mention it more."""
+    root = tmp_path / "docs"
+    mentions = " ".join(["QML Item"] * 20)
+    _write(root, "qtquick/qml-qtquick-item.html", _qt_page(
+        "Item QML Type", "<p>A basic visual QML type.</p>"))
+    _write(root, "qtquick/qtquick-visualcanvas-scenegraph.html", _qt_page(
+        "Qt Quick Scene Graph", f"<p>{mentions}</p>"))
+    _write(root, "qtquick/qml-qtquick-listview.html", _qt_page(
+        "ListView QML Type", f"<p>Each delegate is a QML Item. {mentions}</p>"))
+    db = tmp_path / "index.db"
+    build_index(db, root)
+    assert _paths(db, "QML Item")[0] == "qtquick/qml-qtquick-item.md"
+
+
+def test_qt4_qml_element_query_finds_element_page(tmp_path: Path) -> None:
+    """Qt 4 'QML ListView Element' pages match 'QML ListView' and 'ListView'."""
+    root = tmp_path / "docs"
+    mentions = " ".join(["ListView"] * 20)
+    _write(root, "qml-listview.html", _qt_page(
+        "QML ListView Element", "<p>The ListView item provides a list view.</p>"))
+    _write(root, "qml-listview-members.html", _qt_page(
+        "List of All Members for ListView", f"<p>{mentions}</p>"))
+    _write(root, "declarative-modelviews-listview.html", _qt_page(
+        "Models and Views: ListView Example", f"<p>{mentions}</p>"))
+    db = tmp_path / "index.db"
+    build_index(db, root)
+    assert _paths(db, "QML ListView")[0] == "qml-listview.md"
+    assert _paths(db, "ListView")[0] == "qml-listview.md"
+
+
+def test_example_files_rank_below_guides(tmp_path: Path) -> None:
+    """Qt 4 example file listings rank below pages that explain the class."""
+    root = tmp_path / "docs"
+    uses = " ".join(["QSettings settings; settings.value();"] * 15)
+    _write(root, "qsettings.html", _qt_page(
+        "QSettings Class Reference", "<p>The QSettings class provides settings.</p>"))
+    _write(root, "mainwindows-application.html", _qt_page(
+        "Application Example", "<p>The example stores its window state with QSettings.</p>"))
+    for name in ("mainwindow", "settingstree", "locationdialog"):
+        _write(root, f"tools-settingseditor-{name}-cpp.html", _qt_page(
+            f"{name}.cpp Example File", f"<pre>{uses}</pre>"))
+    db = tmp_path / "index.db"
+    build_index(db, root)
+    results = search(db, "QSettings", limit=10)
+    assert [r.path for r in results[:2]] == ["qsettings.md", "mainwindows-application.md"]
+    assert {r.page_type for r in results[2:]} == {KIND_SOURCE}
 
 
 # --- Missing pages -------------------------------------------------------

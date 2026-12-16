@@ -281,7 +281,7 @@ The tool returns a **dictionary** with the following fields:
     path: string;         // Root-relative document path
     section: string;      // Top-level directory, or 'root'
     page_type: string;    // page | members | obsolete | compat | source
-    score: number;        // BM25 relevance score (higher = more relevant)
+    score: number;        // Weighted BM25 relevance score (higher = more relevant)
     context: string;      // Snippet with <b> tag highlighting
   }>
 }

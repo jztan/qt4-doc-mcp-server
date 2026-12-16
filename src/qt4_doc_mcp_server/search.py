@@ -59,6 +59,20 @@ KIND_OBSOLETE = "obsolete"        # Qt obsolete-member pages
 KIND_COMPAT = "compat"            # Qt 3 support member pages (-qt3)
 KIND_SOURCE = "source"            # file listings (Qt 4 "<file> Example File")
 
+# BM25 column weights for (title, headings, body).
+BM25_WEIGHTS = (5.0, 2.0, 1.0)
+
+# Score multipliers per page kind.  BM25 scores are negative (lower is better),
+# so a factor below 1 moves a page down the ranking.  Member lists repeat the
+# class name once per member and so score highly on a bare class-name query;
+# example file listings repeat the classes they use.
+KIND_SCORE_FACTORS = {
+    KIND_MEMBERS: 0.1,
+    KIND_OBSOLETE: 0.1,
+    KIND_COMPAT: 0.1,
+    KIND_SOURCE: 0.3,
+}
+
 _MEMBER_LIST_TITLE_RE = re.compile(r"^List of All Members\b", re.IGNORECASE)
 _EXAMPLE_FILE_TITLE_RE = re.compile(r"\bExample File$", re.IGNORECASE)
 # Title suffixes stripped to obtain the documented entity's name.
@@ -71,6 +85,9 @@ _QT4_QML_TITLE_RE = re.compile(
     r"^QML\s+(?:Basic\s+Type:\s*(?P<basic>\S.*)|(?P<element>\S+)\s+Element)$",
     re.IGNORECASE,
 )
+
+# A leading "QML" in a query names a QML type, as in "QML Item".
+_QML_PREFIX_RE = re.compile(r"^QML\s+(?:Type\s+)?(?=\S)", re.IGNORECASE)
 
 # Queries containing any of these are treated as deliberate FTS5 syntax.
 _ADVANCED_QUERY_RE = re.compile(
@@ -425,16 +442,74 @@ def _fts_query_attempts(query: str) -> List[str]:
     then falls back to its word terms, each quoted so that characters such as
     ``+``, ``:`` or ``-`` can never be parsed as operators: first all terms
     (AND), then any term (OR) when there is more than one.
+
+    For a qualified ``Class::member`` query the all-terms step also matches
+    pages with the class name in their title, because a class page need not
+    mention inherited members (QTcpSocket's page has no ``readyRead``).
     """
     attempts: List[str] = []
     if _is_advanced_query(query):
         attempts.append(query)
     terms = _TERM_RE.findall(query)
     if terms:
-        attempts.append(_quoted_terms_query(terms, "AND"))
+        all_terms = _quoted_terms_query(terms, "AND")
+        owner_terms = _TERM_RE.findall(query.rsplit("::", 1)[0]) if "::" in query else []
+        if owner_terms and len(owner_terms) < len(terms):
+            owner = _quoted_terms_query(owner_terms, "AND")
+            all_terms = f"({all_terms}) OR (title : ({owner}))"
+        attempts.append(all_terms)
         if len(terms) > 1:
             attempts.append(_quoted_terms_query(terms, "OR"))
     return attempts
+
+
+def _exact_name_candidates(query: str) -> List[str]:
+    """Return normalized names that count as an exact match for a query.
+
+    For a qualified ``Class::member`` query, the class name also counts, so
+    the class reference page is preferred.  Page-type words are dropped the
+    same way they are from titles (see _entity_name), so "QObject Class",
+    "Item QML Type" and "QML Item Element" match by name; a leading "QML" is
+    dropped too, so "QML Item" matches the Item QML type.
+    """
+    plain = query.replace('"', " ").strip().removesuffix("()")
+    candidates = [_name_key(plain), _name_key(_entity_name(plain))]
+    if "::" in plain:
+        candidates.append(_name_key(plain.rsplit("::", 1)[0]))
+    qml = _QML_PREFIX_RE.sub("", plain)
+    if qml != plain and not _QT4_QML_TITLE_RE.match(plain):
+        candidates.append(_name_key(qml))
+    return list(dict.fromkeys(c for c in candidates if c))
+
+
+def _ranking_sql(exact_count: int, scoped: bool) -> str:
+    """Build the ranked MATCH query.
+
+    Ordering: pages whose entity name equals the query first, then by BM25
+    (title/headings/body weighted) scaled by the page-kind factor.
+    """
+    w_title, w_headings, w_body = BM25_WEIGHTS
+    factor_cases = " ".join(
+        f"WHEN '{kind}' THEN {float(factor)!r}" for kind, factor in KIND_SCORE_FACTORS.items()
+    )
+    kind_factor = f"(CASE kind {factor_cases} ELSE 1.0 END)"
+    exact_placeholders = ", ".join("?" for _ in range(exact_count)) or "NULL"
+    scope_clause = "AND section = ?" if scoped else ""
+    return f"""
+        SELECT
+            title,
+            path,
+            section,
+            kind,
+            bm25(docs, {w_title!r}, {w_headings!r}, {w_body!r})
+                * {kind_factor} AS score,
+            snippet(docs, 2, '<b>', '</b>', '…', 10) AS context,
+            (name IN ({exact_placeholders})) AS exact
+        FROM docs
+        WHERE docs MATCH ? {scope_clause}
+        ORDER BY exact DESC, score ASC
+        LIMIT ?
+    """
 
 
 def search(
@@ -474,30 +549,16 @@ def search(
     if not attempts:
         return []
     advanced = _is_advanced_query(query)
+    exact = _exact_name_candidates(query)
     scoped = scope != "all"
-    scope_clause = "AND section = ?" if scoped else ""
-    # snippet(table, column, prefix, suffix, ellipsis, max_tokens)
-    # Column 2 = body (0=title, 1=headings, 2=body)
-    sql = f"""
-        SELECT
-            title,
-            path,
-            section,
-            kind,
-            bm25(docs) as score,
-            snippet(docs, 2, '<b>', '</b>', '…', 10) as context
-        FROM docs
-        WHERE docs MATCH ? {scope_clause}
-        ORDER BY bm25(docs) ASC
-        LIMIT ?
-    """
+    sql = _ranking_sql(len(exact), scoped)
 
     try:
         con = _open_read_only(db_path)
         try:
             rows: list = []
             for number, fts_query in enumerate(attempts, 1):
-                params: list = [fts_query]
+                params: list = [*exact, fts_query]
                 if scoped:
                     params.append(scope.removesuffix("/"))
                 params.append(limit)
@@ -518,8 +579,16 @@ def search(
                 if rows or (number == 1 and advanced):
                     break
 
+            # BM25 scores are negative; report magnitudes.  Exact-name matches
+            # sort first whatever their score, so lift them above the best other
+            # result and score never increases down the list.
+            lift = max(
+                (abs(score) for *_, score, _context, is_exact in rows if not is_exact),
+                default=0.0,
+            )
             results = []
-            for title, path, section, kind, score, context in rows:
+            for title, path, section, kind, score, context, is_exact in rows:
+                score = abs(score) + (lift if is_exact else 0.0)
                 # Clean up context snippet
                 if not context or context.strip() == "":
                     # Fall back to title if no body snippet
@@ -528,7 +597,7 @@ def search(
                 results.append(SearchResult(
                     title=title or "Untitled",
                     path=path,
-                    score=abs(score),  # BM25 returns negative scores; abs for clarity
+                    score=score,
                     context=context,
                     section=section or ROOT_SECTION,
                     page_type=kind or KIND_PAGE,
