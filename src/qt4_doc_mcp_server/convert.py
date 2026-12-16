@@ -9,7 +9,7 @@ from typing import List
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import markdownify
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, PageElement, Tag
 
 from .errors import DocumentationError
 from .fetcher import canonicalize_path, html_to_markdown_path
@@ -122,6 +122,33 @@ def _heading_level(tag) -> int | None:
     return None
 
 
+def _unit_level(tag: PageElement | None) -> int | None:
+    """Return the heading level a tag starts a section at, or None.
+
+    A heading starts one, and so does an element holding only headings, such
+    as Qt 6's ``div.fngroup`` of overloads that share one description.
+    """
+    level = _heading_level(tag)
+    if level is not None:
+        return level
+    children = tag.find_all(True, recursive=False) if hasattr(tag, "find_all") else []
+    levels = [_heading_level(child) for child in children]
+    if levels and None not in levels:
+        return min(levels)
+    return None
+
+
+def _section_nodes(start: Tag, level: int) -> list[PageElement]:
+    """Return a section's start and the siblings before the next section of its level or above."""
+    nodes = [start]
+    for sib in start.find_next_siblings():
+        sib_level = _unit_level(sib)
+        if sib_level is not None and sib_level <= level:
+            break
+        nodes.append(sib)
+    return nodes
+
+
 def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     if not fragment:
         return root
@@ -143,14 +170,11 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     if heading is None:
         return target
     level = _heading_level(heading)
+    # A heading in a group of headings shares the description after the group.
+    start = heading.parent if _unit_level(heading.parent) == level else heading
     # Collect the section's nodes before moving any of them: appending to
     # the wrapper detaches a node, which would break sibling traversal.
-    nodes = [heading]
-    for sib in heading.find_next_siblings():
-        sib_level = _heading_level(sib)
-        if sib_level is not None and sib_level <= level:
-            break
-        nodes.append(sib)
+    nodes = _section_nodes(start, level)
     wrapper = soup.new_tag("div")
     for node in nodes:
         wrapper.append(node)

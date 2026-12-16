@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   searches keep working during a rebuild, a failed rebuild keeps the old
   index, and stale WAL files cannot be applied to the new one; a rebuild
   that cannot replace an index another process holds open (Windows) says so
+- `read_documentation` with `section_only` returns the shared description of
+  Qt 6 members whose overloads are grouped under one heading
+  (`div.fngroup`), and the section before such a group no longer runs into it
 
 ## [0.7.0] - 2026-07-20
 ### Added
