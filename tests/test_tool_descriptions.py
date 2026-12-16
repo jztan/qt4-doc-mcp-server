@@ -1,0 +1,75 @@
+"""Tests for the docset name and sections in the MCP tool descriptions."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from qt4_doc_mcp_server.config import Settings, ensure_dirs, load_settings
+from qt4_doc_mcp_server.search import build_index
+from qt4_doc_mcp_server.server import mcp
+from qt4_doc_mcp_server.tools import apply_tool_descriptions
+
+
+def _write_page(root: Path, rel: str, title: str) -> None:
+    """Write a Qt 4.8 style page below root."""
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"<html><head><title>Qt 4.8: {title}</title></head><body>"
+        f'<div class="mainContent"><h1>{title}</h1><p>{title}.</p></div>'
+        "</body></html>",
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture()
+def qt_settings(tmp_path: Path) -> Settings:
+    """Settings for a small indexed doc tree with root pages and a qtnetwork/ folder."""
+    root = tmp_path / "docs"
+    _write_page(root, "index.html", "Overview")
+    _write_page(root, "qobject.html", "QObject Class Reference")
+    _write_page(root, "qtnetwork/qtcpsocket.html", "QTcpSocket Class")
+    settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, root)
+    return settings
+
+
+def test_docset_name_and_description_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """QT_DOC_NAME and QT_DOC_DESCRIPTION are read into the settings."""
+    monkeypatch.setenv("QT_DOC_NAME", "Qt4 ABC Custom")
+    monkeypatch.setenv("QT_DOC_DESCRIPTION", "Qt 6.10 reference for the ABC project.")
+    settings = load_settings()
+    assert settings.docset_name == "Qt4 ABC Custom"
+    assert settings.docset_description == "Qt 6.10 reference for the ABC project."
+
+
+async def _listed_descriptions(settings: Settings) -> dict[str, str]:
+    """Return the tool descriptions a client sees in tools/list."""
+    apply_tool_descriptions(settings)
+    return {tool.name: tool.description for tool in await mcp.list_tools()}
+
+
+@pytest.mark.asyncio
+async def test_tool_descriptions_name_the_docset(qt_settings: Settings) -> None:
+    """The configured docset name and description appear in both tool descriptions."""
+    qt_settings.docset_name = "Qt4 ABC Custom"
+    qt_settings.docset_description = "Qt 6.10 reference for the ABC project."
+    descriptions = await _listed_descriptions(qt_settings)
+    search_text = descriptions["search_documentation"]
+    assert search_text.startswith("Search the local Qt4 ABC Custom documentation")
+    assert "Qt 6.10 reference for the ABC project." in search_text
+    assert "Args:" in search_text
+    assert descriptions["read_documentation"].startswith(
+        "Fetch a page from the local Qt4 ABC Custom documentation"
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_descriptions_default_to_detected_docset(qt_settings: Settings) -> None:
+    """Without QT_DOC_NAME the detected Qt release names the docset."""
+    descriptions = await _listed_descriptions(qt_settings)
+    assert descriptions["search_documentation"].startswith(
+        "Search the local Qt 4.8 documentation"
+    )

@@ -29,6 +29,10 @@ class Settings:
     mcp_log_level: str = "WARNING"
     default_max_markdown_length: int = 20000
     docset: DocSet | None = None
+    # Optional labels that let several server instances be told apart in
+    # the MCP tool descriptions (QT_DOC_NAME / QT_DOC_DESCRIPTION).
+    docset_name: str | None = None
+    docset_description: str | None = None
 
     @property
     def index_db_path(self) -> Path:
@@ -64,7 +68,14 @@ def load_settings() -> Settings:
     s.md_cache_size = int(os.getenv("MD_CACHE_SIZE", str(s.md_cache_size)))
     s.mcp_log_level = os.getenv("MCP_LOG_LEVEL", s.mcp_log_level)
     s.default_max_markdown_length = int(os.getenv("DEFAULT_MAX_MARKDOWN_LENGTH", str(s.default_max_markdown_length)))
+    s.docset_name = (os.getenv("QT_DOC_NAME") or "").strip() or None
+    s.docset_description = (os.getenv("QT_DOC_DESCRIPTION") or "").strip() or None
     return s
+
+
+def docset_label(settings: Settings) -> str:
+    """Return the human-readable name of the active documentation set."""
+    return settings.docset_name or active_docset(settings).display_name
 
 
 def active_docset(settings: Settings) -> DocSet:
