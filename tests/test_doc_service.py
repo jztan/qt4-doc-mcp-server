@@ -8,6 +8,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from qt4_doc_mcp_server.cache import LRUCache, md_store_meta_path, md_store_path
 from qt4_doc_mcp_server.config import Settings, ensure_dirs, markdown_cache_dir
 from qt4_doc_mcp_server.doc_service import get_markdown_for_path
+from qt4_doc_mcp_server.errors import FragmentNotFoundError
 from qt4_doc_mcp_server.cli import warm_md_main
 from qt4_doc_mcp_server.config import markdown_cache_complete_path
 from qt4_doc_mcp_server.tools import configure_from_settings, read_documentation
@@ -401,3 +402,20 @@ def test_section_only_stops_at_a_heading_group(overload_settings: Settings) -> N
     disconnect = _section(overload_settings, "#disconnect")
     assert "Qt 6 first disconnect" in disconnect
     assert "Shared tokenize description" not in disconnect
+
+
+def test_section_only_missing_fragment_raises(overload_settings: Settings) -> None:
+    """A section_only read of a fragment not on the page is an error, not the whole page."""
+    with pytest.raises(FragmentNotFoundError):
+        _section(overload_settings, "#nosuch")
+
+
+def test_read_documentation_reports_a_missing_fragment(overload_settings: Settings) -> None:
+    """The tool names the missing fragment; without section_only it does not matter."""
+    configure_from_settings(overload_settings)
+    with pytest.raises(ToolError, match="FragmentNotFound.*#nosuch.*without section_only"):
+        asyncio.run(
+            read_documentation("qoverloads.md", fragment="#nosuch", section_only=True)
+        )
+    whole = asyncio.run(read_documentation("qoverloads.md", fragment="#nosuch"))
+    assert "Qt 4 first connect" in whole["markdown"]

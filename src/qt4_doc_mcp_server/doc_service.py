@@ -5,7 +5,7 @@ from pathlib import Path
 from .cache import CachedDoc, LRUCache, md_store_read, md_store_write
 from .config import Settings, markdown_cache_dir
 from .convert import collect_links, extract_main, normalize_links, slice_fragment, to_markdown
-from .errors import DocumentationError, FetchError, ParseError
+from .errors import DocumentationError, FetchError, FragmentNotFoundError, ParseError
 from .fetcher import canonicalize_path, load_html, path_to_local_path
 
 
@@ -27,7 +27,11 @@ def get_markdown_for_path(
     fragment: str | None = None,
     section_only: bool = False,
 ) -> CachedDoc:
-    """Return cached or freshly converted documentation for a local document path."""
+    """Return cached or freshly converted documentation for a local document path.
+
+    With section_only, a fragment that is not on the page raises
+    FragmentNotFoundError.
+    """
     document_path = canonicalize_path(path)
     cache_enabled = not section_only
 
@@ -88,7 +92,7 @@ def get_markdown_for_path(
         raise ParseError(f"Failed to slice fragment '{fragment}' in {document_path}") from exc
 
     if fragment_root is None:
-        return full_doc
+        raise FragmentNotFoundError(f"'{fragment}' is not an anchor on {document_path}")
 
     try:
         # Hrefs inside the fragment were already normalized on the full page;
