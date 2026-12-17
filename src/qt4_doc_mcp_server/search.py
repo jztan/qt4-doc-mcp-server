@@ -7,17 +7,16 @@ from __future__ import annotations
 
 from contextlib import closing
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import posixpath
+import os
+import json
+import re
 import sqlite3
 import logging
-from typing import Any, List, Tuple
+from typing import List, Tuple
 
-try:
-    from bs4 import BeautifulSoup as _BeautifulSoup
-except Exception:
-    BeautifulSoup: Any = None
-else:
-    BeautifulSoup = _BeautifulSoup
+from bs4 import BeautifulSoup
 
 from .errors import DocumentationError
 from .fetcher import html_to_markdown_path
@@ -25,10 +24,17 @@ from .fetcher import html_to_markdown_path
 logger = logging.getLogger(__name__)
 
 
-# FTS5 schema with unicode61 tokenizer for proper text handling
+# FTS5 schema with unicode61 tokenizer for proper text handling.
+#
+# Only title, headings and body are full-text indexed.  The UNINDEXED columns
+# carry ranking and filtering metadata derived at build time:
+#   section - top-level directory of the page (ROOT_SECTION for root pages)
+#   kind    - page type, see _page_kind()
+#   name    - normalized entity name, used for exact-name boosting
 FTS5_SCHEMA = (
     "CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5("
     "title, headings, body, path UNINDEXED, "
+    "section UNINDEXED, kind UNINDEXED, name UNINDEXED, "
     "tokenize='unicode61 remove_diacritics 2'"
     ");"
 )
@@ -40,8 +46,83 @@ META_SCHEMA = (
     ");"
 )
 
+# Member anchors of each page, for the fragment of a 'Class::member' result.
+# doc is the page's docs rowid.  Each element id or anchor name has a row
+# with no target; each link to an anchor on the same page has a row (link
+# text, anchor), in document order (id).  Links find members documented
+# under another anchor: Qt 4 documents QWidget::setGeometry under
+# '#geometry-prop'.  Member lists also have a row for each link to an
+# anchor on another indexed page, whose docs rowid is home: they name the
+# page documenting an inherited member.
+ANCHORS_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS anchors ("
+    "id INTEGER PRIMARY KEY, doc INTEGER NOT NULL, name TEXT NOT NULL, "
+    "target TEXT, home INTEGER"
+    ");"
+)
+ANCHORS_INDEX = "CREATE INDEX IF NOT EXISTS anchors_name_doc ON anchors (name, doc);"
+
+# A one-word query naming an anchor on at most this many pages is taken as a
+# symbol those pages document: Qt documents global functions and macros such
+# as qobject_cast and Q_OBJECT on a class or header page, under an anchor
+# named after them.  Member names are anchors on many pages ('size').
+MAX_SYMBOL_PAGES = 3
+_SYMBOL_QUERY_RE = re.compile(r"^(\w+)(?:\(\))?$")
+
 # Bump when the FTS schema or stored document-path semantics change.
-INDEX_FORMAT_VERSION = "1"
+# 2: section/kind/name columns.
+# 3: member anchors.
+INDEX_FORMAT_VERSION = "3"
+
+# Section label for pages stored directly under the documentation root.
+ROOT_SECTION = "root"
+
+# Page kinds.  "page" is any ordinary page (class reference, guide, example).
+KIND_PAGE = "page"
+KIND_MEMBERS = "members"          # per-class "all members" lists (incl. inherited)
+KIND_OBSOLETE = "obsolete"        # Qt obsolete-member pages
+KIND_COMPAT = "compat"            # Qt 3 support member pages (-qt3)
+KIND_SOURCE = "source"            # file listings (Qt 4 "<file> Example File")
+
+# BM25 column weights for (title, headings, body).
+BM25_WEIGHTS = (5.0, 2.0, 1.0)
+
+# Score multipliers per page kind.  BM25 scores are negative (lower is better),
+# so a factor below 1 moves a page down the ranking.  Member lists repeat the
+# class name once per member and so score highly on a bare class-name query;
+# example file listings repeat the classes they use.
+KIND_SCORE_FACTORS = {
+    KIND_MEMBERS: 0.1,
+    KIND_OBSOLETE: 0.1,
+    KIND_COMPAT: 0.1,
+    KIND_SOURCE: 0.3,
+}
+
+_MEMBER_LIST_TITLE_RE = re.compile(r"^List of All Members\b", re.IGNORECASE)
+_EXAMPLE_FILE_TITLE_RE = re.compile(r"\bExample File$", re.IGNORECASE)
+# A two-word query ('QWidget setGeometry', 'update() QWidget').
+_TWO_WORD_QUERY_RE = re.compile(r"\s*(\w+)(?:\(\))?\s+(\w+)(?:\(\))?\s*")
+
+# Title suffixes stripped to obtain the documented entity's name.
+_NAME_SUFFIX_RE = re.compile(
+    r"\s+(?:(?:Class|Namespace)(?:\s+Reference)?|Module|QML\s+(?:Basic\s+|Value\s+)?Type)$",
+    re.IGNORECASE,
+)
+# Qt 4 QML reference titles: "QML ListView Element", "QML Basic Type: int".
+_QT4_QML_TITLE_RE = re.compile(
+    r"^QML\s+(?:Basic\s+Type:\s*(?P<basic>\S.*)|(?P<element>\S+)\s+Element)$",
+    re.IGNORECASE,
+)
+
+# A leading "QML" in a query names a QML type, as in "QML Item".
+_QML_PREFIX_RE = re.compile(r"^QML\s+(?:Type\s+)?(?=\S)", re.IGNORECASE)
+
+# Queries containing any of these are treated as deliberate FTS5 syntax.
+_ADVANCED_QUERY_RE = re.compile(
+    r'"|\*|\^|[(){}]|\b(?:AND|OR|NOT|NEAR)\b|\b(?:title|headings|body)\s*:'
+)
+_TERM_RE = re.compile(r"\w+")
+_WORD_RE = re.compile(r"^\w+$")
 
 
 @dataclass
@@ -51,6 +132,9 @@ class SearchResult:
     path: str
     score: float
     context: str
+    section: str = ROOT_SECTION
+    page_type: str = KIND_PAGE
+    fragment: str | None = None
 
 
 class SearchUnavailable(DocumentationError):
@@ -70,37 +154,45 @@ def _open_read_only(db_path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def ensure_index(db_path: Path) -> None:
-    """Create the database schema if it doesn't exist."""
-    try:
-        con = sqlite3.connect(str(db_path))
-        try:
-            cur = con.cursor()
-            cur.execute(FTS5_SCHEMA)
-            cur.execute(META_SCHEMA)
-            con.commit()
-        finally:
-            con.close()
-    except Exception as e:
-        raise IndexError(f"Failed to initialize index schema: {e}")
+def _extract_anchors(soup: BeautifulSoup, page_path: str) -> List[Tuple[str, str | None, str]]:
+    """Return a page's (name, page, anchor) rows for the anchors table.
+
+    page_path is the page's root-relative HTML path.  page is None for an
+    anchor on the page itself, or the root-relative HTML path of the page a
+    link leads to.  Only single-word names and anchors are kept, and only
+    links to HTML pages: a member list may also link a source file.
+    """
+    rows: dict[Tuple[str, str | None, str], None] = {}
+    for el in soup.find_all(True):
+        for attr in ("id", "name") if el.name == "a" else ("id",):
+            value = el.get(attr)
+            if isinstance(value, str) and _WORD_RE.match(value):
+                rows[(value, None, value)] = None
+        href = el.get("href") if el.name == "a" else None
+        if not isinstance(href, str) or "#" not in href or ":" in href:
+            continue
+        page, _, target = href.partition("#")
+        text = el.get_text(strip=True)
+        if not (_WORD_RE.match(text) and re.match(r"^[\w-]+$", target)):
+            continue
+        if page:
+            if PurePosixPath(page).suffix.lower() != ".html":
+                continue
+            page = posixpath.normpath(posixpath.join(posixpath.dirname(page_path), page))
+            if page.startswith("../"):
+                continue
+        rows[(text, None if page in ("", page_path) else page, target)] = None
+    return list(rows)
 
 
-def _extract_text_content(html: str) -> Tuple[str, str, str]:
-    """Extract title, headings, and body text from HTML.
+def _extract_text_content(html: str | BeautifulSoup) -> Tuple[str, str, str]:
+    """Extract title, headings, and body text from HTML or a parsed page.
 
     Returns (title, headings_text, body_text).
     Headings are concatenated h1-h6 tags; body is all other text.
+    A parsed page loses its navigation and chrome.
     """
-    if BeautifulSoup is None:
-        # Fallback: simple title extraction
-        title = ""
-        start = html.lower().find("<title>")
-        end = html.lower().find("</title>")
-        if start != -1 and end != -1 and end > start:
-            title = html[start + 7 : end].strip()
-        return title, "", ""
-
-    soup = BeautifulSoup(html, "lxml" if "lxml" else "html.parser")
+    soup = BeautifulSoup(html, "lxml") if isinstance(html, str) else html
 
     # Remove navigation and chrome (same as convert.py).  Qt 5/6 wrap the
     # page body in div.header#qtdocheader, which must be retained.
@@ -126,9 +218,6 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
         or soup
     )
 
-    if main is None:
-        return title, "", ""
-
     # Extract headings (h1-h6)
     headings = []
     for tag in ["h1", "h2", "h3", "h4", "h5", "h6"]:
@@ -140,7 +229,7 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
     headings_text = " ".join(headings)
 
     # Extract body text (remove heading tags first to avoid duplication)
-    body_copy = BeautifulSoup(str(main), "lxml" if "lxml" else "html.parser")
+    body_copy = BeautifulSoup(str(main), "lxml")
     for tag in ["h1", "h2", "h3", "h4", "h5", "h6"]:
         for heading in body_copy.find_all(tag):
             heading.decompose()
@@ -148,6 +237,68 @@ def _extract_text_content(html: str) -> Tuple[str, str, str]:
     body_text = body_copy.get_text(separator=" ", strip=True)
 
     return title, headings_text, body_text
+
+
+def _page_section(document_path: str) -> str:
+    """Return the top-level directory of a document path, or ROOT_SECTION."""
+    parts = PurePosixPath(document_path).parts
+    return parts[0] if len(parts) > 1 else ROOT_SECTION
+
+
+def _page_kind(document_path: str, title: str) -> str:
+    """Classify a page by Qt file-naming and title conventions.
+
+    The rules are generic (no project-specific page names): Qt emits
+    ``<class>-members``, ``-obsolete`` and Qt 3 support (``-qt3``) pages,
+    and Qt 4 lists each example source file on a "<file> Example File" page.
+    """
+    stem = PurePosixPath(document_path).stem
+    if stem.endswith("-members") or _MEMBER_LIST_TITLE_RE.search(title):
+        return KIND_MEMBERS
+    if stem.endswith("-obsolete"):
+        return KIND_OBSOLETE
+    if stem.endswith("-qt3"):
+        return KIND_COMPAT
+    if _EXAMPLE_FILE_TITLE_RE.search(title):
+        return KIND_SOURCE
+    return KIND_PAGE
+
+
+def _name_key(text: str) -> str:
+    """Normalize a title or query for exact-name comparison ("&" == "and")."""
+    return " ".join(text.replace("&", " and ").split()).casefold()
+
+
+def _entity_name(text: str) -> str:
+    """Return a title or query without its page-type words.
+
+    "QObject Class Reference", "Item QML Type" and the Qt 4 forms
+    "QML Item Element" and "QML Basic Type: int" yield "QObject", "Item",
+    "Item" and "int".
+    """
+    qt4_qml = _QT4_QML_TITLE_RE.match(text.strip())
+    if qt4_qml:
+        return qt4_qml.group("basic") or qt4_qml.group("element")
+    return _NAME_SUFFIX_RE.sub("", text)
+
+
+def _page_name(title: str, kind: str) -> str:
+    """Return the normalized entity name a page documents.
+
+    Page-type words are stripped (see _entity_name), so "QObject Class
+    Reference" and "QObject Class" both yield "qobject"; other pages use
+    their full title.
+    Demoted page kinds get no name so they never receive the exact-name boost.
+    """
+    if kind != KIND_PAGE or not title:
+        return ""
+    return _name_key(_entity_name(title))
+
+
+def _remove_db_files(db_path: Path) -> None:
+    """Remove an SQLite database with its rollback journal, WAL and shared-memory files."""
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
 
 
 def build_index(
@@ -164,6 +315,10 @@ def build_index(
 
     Returns:
         dict with stats: indexed, skipped, errors
+
+    The index is built in a temporary file next to db_path and moved into
+    place when complete, so the current index stays usable during the build
+    and is kept if the build fails.
     """
     if docs_base is None or not docs_base.exists() or not docs_base.is_dir():
         raise IndexError(f"Documentation base directory not found: {docs_base}")
@@ -176,23 +331,28 @@ def build_index(
     logger.info(f"Building index from {len(html_files)} HTML files")
 
     stats = {"indexed": 0, "skipped": 0, "errors": 0}
+    # Docs rowids by path, and the member-list links to other pages, which
+    # are stored once every page has a rowid.
+    doc_ids: dict[str, int] = {}
+    member_links: list[Tuple[int, str, str, str]] = []
+    build_path = db_path.with_name(db_path.name + ".tmp")
+    sections: dict[str, int] = {}
 
     try:
         # Ensure parent directory exists
         db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Remove existing database for clean rebuild
-        if db_path.exists():
-            db_path.unlink()
+        # Start from scratch, without files left by an interrupted build.
+        _remove_db_files(build_path)
 
-        con = sqlite3.connect(str(db_path))
+        # The default rollback journal, not WAL: the finished file is only
+        # ever read, and a single file can be swapped in whole.
+        con = sqlite3.connect(str(build_path))
         try:
-            # Enable WAL mode for better concurrency
-            con.execute("PRAGMA journal_mode=WAL")
-
             cur = con.cursor()
             cur.execute(FTS5_SCHEMA)
             cur.execute(META_SCHEMA)
+            cur.execute(ANCHORS_SCHEMA)
 
             # Store the schema and document-path format version.
             cur.execute(
@@ -214,7 +374,10 @@ def build_index(
                     html_content = html_path.read_text(encoding="utf-8", errors="replace")
 
                     # Extract content
-                    title, headings, body = _extract_text_content(html_content)
+                    path_rel = html_path.relative_to(docs_base).as_posix()
+                    soup = BeautifulSoup(html_content, "lxml")
+                    anchors = _extract_anchors(soup, path_rel)
+                    title, headings, body = _extract_text_content(soup)
 
                     # Skip if no meaningful content
                     if not title and not body:
@@ -223,19 +386,57 @@ def build_index(
 
                     # Index the public Markdown path corresponding to the
                     # root-relative source HTML path.
-                    path_rel = html_path.relative_to(docs_base).as_posix()
                     document_path = html_to_markdown_path(path_rel)
+                    section = _page_section(document_path)
+                    kind = _page_kind(document_path, title)
                     cur.execute(
-                        "INSERT INTO docs (title, headings, body, path) "
-                        "VALUES (?, ?, ?, ?)",
-                        (title, headings, body, document_path)
+                        "INSERT INTO docs "
+                        "(title, headings, body, path, section, kind, name) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            title, headings, body, document_path,
+                            section, kind, _page_name(title, kind),
+                        )
                     )
+                    doc = cur.lastrowid
+                    doc_ids[document_path] = doc
+                    cur.executemany(
+                        "INSERT INTO anchors (doc, name, target) VALUES (?, ?, ?)",
+                        [
+                            (doc, name, None if target == name else target)
+                            for name, page, target in anchors
+                            if page is None
+                        ],
+                    )
+                    if kind == KIND_MEMBERS:
+                        member_links.extend(
+                            (doc, name, html_to_markdown_path(page), target)
+                            for name, page, target in anchors
+                            if page is not None
+                        )
+                    sections[section] = sections.get(section, 0) + 1
 
                     stats["indexed"] += 1
 
                 except Exception as e:
                     logger.warning(f"Failed to index {html_path}: {e}")
                     stats["errors"] += 1
+
+            # Record the sections (top-level directories) for scope filtering.
+            cur.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                ("sections", json.dumps(dict(sorted(sections.items()))))
+            )
+
+            cur.executemany(
+                "INSERT INTO anchors (doc, name, target, home) VALUES (?, ?, ?, ?)",
+                [
+                    (doc, name, None if target == name else target, doc_ids[page])
+                    for doc, name, page, target in member_links
+                    if page in doc_ids
+                ],
+            )
+            cur.execute(ANCHORS_INDEX)
 
             # Optimize index for better query performance
             logger.info("Optimizing index...")
@@ -250,6 +451,17 @@ def build_index(
         finally:
             con.close()
 
+        # Files a WAL-mode index of earlier versions left beside db_path
+        # would otherwise be applied to the new index.  One still in use by
+        # a reader of the old index cannot be removed on Windows; it holds no
+        # changes, as readers never write.
+        for suffix in ("-wal", "-shm"):
+            try:
+                db_path.with_name(db_path.name + suffix).unlink(missing_ok=True)
+            except OSError:
+                pass
+        os.replace(build_path, db_path)
+
         logger.info(
             f"Index build complete: {stats['indexed']} indexed, "
             f"{stats['skipped']} skipped, {stats['errors']} errors"
@@ -258,20 +470,357 @@ def build_index(
         return stats
 
     except Exception as e:
+        try:
+            _remove_db_files(build_path)
+        except OSError:
+            pass
         raise IndexError(f"Failed to build index: {e}")
+
+
+def _current_meta(db_path: Path) -> dict[str, str]:
+    """Return a current index's meta table, or {} for a missing or outdated index."""
+    if not db_path.exists():
+        return {}
+    try:
+        # sqlite3.Connection's context manager does not close the connection.
+        with closing(_open_read_only(db_path)) as con:
+            meta = dict(con.execute("SELECT key, value FROM meta"))
+    except (sqlite3.Error, OSError):
+        return {}
+    return meta if meta.get("index_format_version") == INDEX_FORMAT_VERSION else {}
 
 
 def index_is_current(db_path: Path) -> bool:
     """Return whether a local index has the current schema and path format."""
-    if not db_path.exists():
-        return False
+    return bool(_current_meta(db_path))
+
+
+def index_sections(db_path: Path) -> dict[str, int]:
+    """Return {section: page count} recorded in a current index, or {}."""
     try:
-        # sqlite3.Connection's context manager does not close the connection.
-        with closing(_open_read_only(db_path)) as con:
-            rows = dict(con.execute("SELECT key, value FROM meta"))
-        return rows.get("index_format_version") == INDEX_FORMAT_VERSION
-    except (sqlite3.Error, OSError):
-        return False
+        return dict(json.loads(_current_meta(db_path).get("sections", "{}")))
+    except (ValueError, TypeError):
+        return {}
+
+
+def paths_named(db_path: Path, file_name: str, limit: int = 5) -> List[str]:
+    """Return indexed page paths with a file name, case ignored.
+
+    Pages are looked up by path, which is not full-text indexed, so this is
+    meant for the rare read of a path that does not exist.
+    """
+    escaped = re.sub(r"([\\%_])", r"\\\1", file_name)
+    with closing(_open_read_only(db_path)) as con:
+        return [
+            path for (path,) in con.execute(
+                "SELECT path FROM docs WHERE path LIKE ? ESCAPE '\\' OR path LIKE ? ESCAPE '\\' "
+                "ORDER BY path LIMIT ?",
+                (escaped, f"%/{escaped}", limit),
+            )
+        ]
+
+
+def _is_advanced_query(query: str) -> bool:
+    """Return whether a query appears to use deliberate FTS5 syntax."""
+    return bool(_ADVANCED_QUERY_RE.search(query))
+
+
+def _quoted_terms_query(terms: List[str], operator: str) -> str:
+    """Join word terms as quoted FTS5 strings, immune to operator parsing."""
+    return f" {operator} ".join(f'"{term}"' for term in terms)
+
+
+def class_and_member(query: str) -> tuple[str, str] | None:
+    """Return (class, member) for a query naming a class member, or None.
+
+    'QWidget::setGeometry()' names one.  So may 'QWidget setGeometry' and
+    'setGeometry QWidget': two words, the class starting with a capital
+    letter and the member in lower case, as Qt names do.  Topic queries such
+    as 'event loop' or 'Drag Drop' do not fit that shape.  The shape alone
+    is not proof (see _member_query).
+    """
+    owner, sep, rest = query.rpartition("::")
+    if sep:
+        member = re.match(r"\s*(\w+)", rest)
+        return (owner.strip(), member.group(1)) if member else None
+    words = _TWO_WORD_QUERY_RE.fullmatch(query)
+    if not words:
+        return None
+    first, second = words.groups()
+    pairs = [
+        (cls, member)
+        for cls, member in ((first, second), (second, first))
+        if cls[:1].isupper() and member[:1].islower()
+    ]
+    return pairs[0] if len(pairs) == 1 else None
+
+
+def _member_query(
+    con: sqlite3.Connection, query: str
+) -> tuple[tuple[str, str] | None, dict[int, str]]:
+    """Return ((class, member), pages) for a query naming a class member.
+
+    pages is {docs rowid: fragment} for the pages documenting the member (see
+    _member_pages).  A qualified 'Class::member' query is taken as written.
+    A two-word query of that shape ('QWidget setGeometry') counts only when
+    the index documents the member for the class: an anchor on the class
+    page or a link on its member list, not a mention in body text, as in
+    'Qt event'.  Otherwise the result is (None, {}).
+    """
+    named = class_and_member(query.replace('"', " ").strip())
+    pages = _member_pages(con, *named) if named else {}
+    if named and not pages and "::" not in query:
+        return None, {}
+    return named, pages
+
+
+def _fts_query_attempts(query: str, named: tuple[str, str] | None = None) -> List[str]:
+    """Return the FTS5 MATCH expressions to try, in order.
+
+    Queries that look like FTS5 syntax are tried verbatim first.  Every query
+    then falls back to its word terms, each quoted so that characters such as
+    ``+``, ``:`` or ``-`` can never be parsed as operators: first all terms
+    (AND), then any term (OR) when there is more than one, which search uses
+    to fill the results the all-terms step leaves short.
+
+    For a query naming a class member, named is (class, member) (see
+    _member_query) and the all-terms step also matches pages with the class
+    name in their title, because a class page need not mention inherited
+    members (QTcpSocket's page has no ``readyRead``).
+    """
+    attempts: List[str] = []
+    if _is_advanced_query(query):
+        attempts.append(query)
+    terms = _TERM_RE.findall(query)
+    if terms:
+        all_terms = _quoted_terms_query(terms, "AND")
+        owner_terms = _TERM_RE.findall(named[0]) if named else []
+        if owner_terms and len(owner_terms) < len(terms):
+            owner = _quoted_terms_query(owner_terms, "AND")
+            all_terms = f"({all_terms}) OR (title : ({owner}))"
+        attempts.append(all_terms)
+        if len(terms) > 1:
+            attempts.append(_quoted_terms_query(terms, "OR"))
+    return attempts
+
+
+def _exact_name_candidates(query: str, named: tuple[str, str] | None = None) -> List[str]:
+    """Return normalized names that count as an exact match for a query.
+
+    For a query naming a class member, named is (class, member) (see
+    _member_query) and the class name also counts, so the class reference
+    page is preferred.  Page-type words are dropped the same way they are
+    from titles (see _entity_name), so "QObject Class", "Item QML Type" and
+    "QML Item Element" match by name; a leading "QML" is dropped too, so
+    "QML Item" matches the Item QML type.
+    """
+    plain = query.replace('"', " ").strip().removesuffix("()")
+    candidates = [_name_key(plain), _name_key(_entity_name(plain))]
+    if named:
+        candidates.append(_name_key(named[0]))
+    qml = _QML_PREFIX_RE.sub("", plain)
+    if qml != plain and not _QT4_QML_TITLE_RE.match(plain):
+        candidates.append(_name_key(qml))
+    return list(dict.fromkeys(c for c in candidates if c))
+
+
+def _member_fragment(con: sqlite3.Connection, doc: int, member: str) -> str | None:
+    """Return the fragment documenting member on an indexed page, or None.
+
+    doc is the page's docs rowid.  An anchor named after the member is used
+    first ('#connect'), then the first of the page's own links whose text is
+    the member name.
+    """
+    row = con.execute(
+        "SELECT coalesce(target, name) FROM anchors "
+        "WHERE doc = ? AND name = ? AND home IS NULL "
+        "ORDER BY target IS NULL DESC, id LIMIT 1",
+        (doc, member),
+    ).fetchone()
+    return f"#{row[0]}" if row else None
+
+
+def _member_list_path(path: str) -> str:
+    """Return the path of a page's member list (``<page>-members``, as Qt names it)."""
+    page = PurePosixPath(path)
+    return str(page.with_name(f"{page.stem}-members.md"))
+
+
+def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, str]:
+    """Return {docs rowid: fragment} for the pages documenting a class member.
+
+    For each page named cls, that is the page itself if it documents the
+    member, or else the page its member list (see _member_list_path) links
+    the member to: QPushButton::clicked is documented on QAbstractButton's
+    page.
+    """
+    terms = _TERM_RE.findall(cls)
+    if not terms:
+        return {}
+    # The class name in the title condition narrows the match to its pages.
+    in_title = f"title : ({_quoted_terms_query(terms, 'AND')})"
+    pages: dict[int, str] = {}
+    classes = con.execute(
+        "SELECT rowid, path FROM docs WHERE docs MATCH ? AND name = ?",
+        (in_title, _name_key(cls)),
+    ).fetchall()
+    for doc, path in classes:
+        fragment = _member_fragment(con, doc, member)
+        if fragment:
+            pages.setdefault(doc, fragment)
+            continue
+        member_list = con.execute(
+            "SELECT rowid FROM docs WHERE docs MATCH ? AND path = ?",
+            (in_title, _member_list_path(path)),
+        ).fetchone()
+        home = member_list and _member_home(con, member_list[0], member)
+        if home:
+            pages.setdefault(*home)
+    return pages
+
+
+def _symbol_pages(
+    con: sqlite3.Connection, query: str, named_pages: set[int]
+) -> tuple[str | None, dict[int, str]]:
+    """Return (symbol, {docs rowid: fragment}) for a one-word symbol query.
+
+    The pages are those with an anchor named after the query, when there are
+    at most MAX_SYMBOL_PAGES of them; otherwise (None, {}).  named_pages,
+    the docs rowids of pages named after the query, are about it rather than
+    a symbol on it (QWidget's constructor is '#QWidget') and get no fragment.
+    """
+    word = _SYMBOL_QUERY_RE.match(query)
+    if not word:
+        return None, {}
+    symbol = word.group(1)
+    docs = [
+        doc for (doc,) in con.execute(
+            "SELECT doc FROM anchors "
+            "WHERE name = ? AND target IS NULL AND home IS NULL ORDER BY id LIMIT ?",
+            (symbol, MAX_SYMBOL_PAGES + 1),
+        )
+    ]
+    if not docs or len(docs) > MAX_SYMBOL_PAGES:
+        return None, {}
+    return symbol, {doc: f"#{symbol}" for doc in docs if doc not in named_pages}
+
+
+def _member_home(con: sqlite3.Connection, member_list: int, member: str) -> tuple[int, str] | None:
+    """Return (docs rowid, fragment) a member list links member to, or None."""
+    row = con.execute(
+        "SELECT home, coalesce(target, name) FROM anchors "
+        "WHERE doc = ? AND name = ? AND home IS NOT NULL ORDER BY id LIMIT 1",
+        (member_list, member),
+    ).fetchone()
+    return (row[0], f"#{row[1]}") if row else None
+
+
+def locate_member(db_path: Path, path: str, member: str) -> tuple[str, str] | None:
+    """Return (path, fragment) of the section documenting a page's member.
+
+    The page's own anchors and links come first (Qt 4 documents setGeometry
+    under '#geometry-prop'), then its member list's link, which leads to the
+    page documenting an inherited member.  None if the index has neither.
+    Pages are looked up by path, which is not full-text indexed, so this is
+    meant for the rare read of a fragment missing from its page.
+    """
+    member_list = _member_list_path(path)
+    with closing(_open_read_only(db_path)) as con:
+        docs = dict(con.execute(
+            "SELECT path, rowid FROM docs WHERE path IN (?, ?)", (path, member_list)
+        ))
+        fragment = path in docs and _member_fragment(con, docs[path], member)
+        if fragment:
+            return path, fragment
+        home = member_list in docs and _member_home(con, docs[member_list], member)
+        if not home:
+            return None
+        row = con.execute("SELECT path FROM docs WHERE rowid = ?", (home[0],)).fetchone()
+        return (row[0], home[1]) if row else None
+
+
+def _place_member_pages(
+    con: sqlite3.Connection,
+    results: List[SearchResult],
+    docs: List[int],
+    pages: dict[int, str],
+    member: str,
+    position: int,
+    section: str | None,
+) -> None:
+    """Put the pages documenting a queried member at position in results.
+
+    position follows the exact-name matches.  docs holds the results' docs
+    rowids.  A page not among the results is added (QAbstractButton's page
+    need not mention QPushButton); with section, only from that section.  A
+    page placed above others takes the score of the result below it, so
+    scores still never increase down the list.
+    """
+    for doc, fragment in pages.items():
+        if doc in docs:
+            index = docs.index(doc)
+            if index <= position:
+                position = max(position, index + 1)
+                continue
+            result = results.pop(index)
+            docs.pop(index)
+        else:
+            row = con.execute(
+                "SELECT title, path, section, kind, "
+                "snippet(docs, 2, '<b>', '</b>', '…', 10) "
+                "FROM docs WHERE docs MATCH ? AND rowid = ?",
+                (f'"{member}"', doc),
+            ).fetchone()
+            if row is None or (section is not None and row[2] != section):
+                continue
+            title, path, page_section, kind, context = row
+            result = SearchResult(
+                title=title or "Untitled",
+                path=path,
+                score=0.0,
+                context=context or title or "No preview available",
+                section=page_section or ROOT_SECTION,
+                page_type=kind or KIND_PAGE,
+                fragment=fragment,
+            )
+        if position < len(results):
+            result.score = results[position].score
+        elif results:
+            result.score = results[-1].score
+        results.insert(position, result)
+        docs.insert(position, doc)
+        position += 1
+
+
+def _ranking_sql(exact_count: int, scoped: bool) -> str:
+    """Build the ranked MATCH query.
+
+    Ordering: pages whose entity name equals the query first, then by BM25
+    (title/headings/body weighted) scaled by the page-kind factor.
+    """
+    w_title, w_headings, w_body = BM25_WEIGHTS
+    factor_cases = " ".join(
+        f"WHEN '{kind}' THEN {float(factor)!r}" for kind, factor in KIND_SCORE_FACTORS.items()
+    )
+    kind_factor = f"(CASE kind {factor_cases} ELSE 1.0 END)"
+    exact_placeholders = ", ".join("?" for _ in range(exact_count)) or "NULL"
+    scope_clause = "AND section = ?" if scoped else ""
+    return f"""
+        SELECT
+            rowid,
+            title,
+            path,
+            section,
+            kind,
+            bm25(docs, {w_title!r}, {w_headings!r}, {w_body!r})
+                * {kind_factor} AS score,
+            snippet(docs, 2, '<b>', '</b>', '…', 10) AS context,
+            (name IN ({exact_placeholders})) AS exact
+        FROM docs
+        WHERE docs MATCH ? {scope_clause}
+        ORDER BY exact DESC, score ASC
+        LIMIT ?
+    """
 
 
 def search(
@@ -282,14 +831,26 @@ def search(
 ) -> List[SearchResult]:
     """Run a MATCH query and return ranked results with snippets.
 
+    Plain queries are safe for any input: punctuation such as ``C++`` or
+    ``QTcpSocket::readyRead`` is never parsed as FTS5 syntax.  Queries using
+    FTS5 syntax (quoted phrases, AND/OR/NOT, NEAR(), ``prefix*``, column
+    filters such as ``title:``) are run as written, falling back to plain
+    terms if they fail to parse; with no terms (``"`` alone, say) there are
+    no results.  For plain terms, pages with all of them rank first, and
+    pages with any of them fill the remaining places up to limit.
+
     Args:
         db_path: Path to SQLite database
         query: Search query string
         limit: Maximum number of results to return
-        scope: Filter scope - 'all', 'api', or 'guides' (MVP: all only)
+        scope: 'all', or a section name (a top-level documentation directory,
+            or ROOT_SECTION for pages at the documentation root); a trailing
+            '/' always means a section, so 'all/' is a folder named all
 
     Returns:
-        List of SearchResult objects ranked by relevance
+        List of SearchResult objects ranked by relevance; for a query naming
+        a class member (see _member_query), or a one-word query naming a
+        global function or macro, the page documenting it has its fragment
     """
     if not db_path.exists():
         raise SearchUnavailable(f"Search index not found at {db_path}")
@@ -297,37 +858,69 @@ def search(
     if not query or not query.strip():
         return []
 
+    query = query.strip()
+    advanced = _is_advanced_query(query)
+    scoped = scope != "all"
+
     try:
         con = _open_read_only(db_path)
         try:
-            cur = con.cursor()
+            named, pages = _member_query(con, query)
+            attempts = _fts_query_attempts(query, named)
+            if not attempts:
+                return []
+            exact = _exact_name_candidates(query, named)
+            sql = _ranking_sql(len(exact), scoped)
+            rows: list = []
+            seen: set[int] = set()
+            for number, fts_query in enumerate(attempts, 1):
+                params: list = [*exact, fts_query]
+                if scoped:
+                    params.append(scope.removesuffix("/"))
+                params.append(limit)
+                try:
+                    found = con.execute(sql, params).fetchall()
+                except sqlite3.OperationalError as e:
+                    # Only a query run as written can be malformed; quoted
+                    # terms always parse, so any other failure (a locked
+                    # database, say) is real.  A malformed query with no
+                    # terms to fall back on, such as a stray '"', finds
+                    # nothing.
+                    if not (advanced and number == 1):
+                        raise
+                    logger.debug("FTS query %r failed (%s); falling back", fts_query, e)
+                    continue
+                rows.extend(row for row in found if row[0] not in seen)
+                seen.update(row[0] for row in found)
+                # An explicit FTS5 query that parsed is authoritative, even if
+                # it found nothing.  Pages with all the terms come first; pages
+                # with any of them fill the rest ('deprecated QRegExp
+                # replacement' has all three words on one unrelated page).
+                if (number == 1 and advanced) or len(rows) >= limit:
+                    break
+            # Exact-name matches lead, whichever step found them.
+            rows.sort(key=lambda row: not row[-1])
+            del rows[limit:]
 
-            # Build FTS5 query - search across title, headings, and body
-            # Use BM25 ranking (default in FTS5)
-            fts_query = query.strip()
-
-            # Execute search with snippet generation
-            # snippet(table, column, prefix, suffix, ellipsis, max_tokens)
-            # Column 2 = body (0=title, 1=headings, 2=body)
-            cur.execute(
-                """
-                SELECT
-                    title,
-                    path,
-                    bm25(docs) as score,
-                    snippet(docs, 2, '<b>', '</b>', '…', 10) as context
-                FROM docs
-                WHERE docs MATCH ?
-                ORDER BY bm25(docs) ASC
-                LIMIT ?
-                """,
-                (fts_query, limit)
+            # BM25 scores are negative; report magnitudes.  Exact-name matches
+            # sort first whatever their score, so lift them above the best other
+            # result and score never increases down the list.
+            lift = max(
+                (abs(score) for *_, score, _context, is_exact in rows if not is_exact),
+                default=0.0,
             )
-
-            results = []
-            for row in cur.fetchall():
-                title, path, score, context = row
-
+            exact_docs = {row[0] for row in rows if row[-1]}
+            if named:
+                member = named[1]
+            else:
+                member, pages = _symbol_pages(con, query, exact_docs)
+            results: List[SearchResult] = []
+            docs: List[int] = []
+            for doc, title, path, section, kind, score, context, is_exact in rows:
+                score = abs(score) + (lift if is_exact else 0.0)
+                if results:
+                    # Pages from the any-term step follow the all-terms ones.
+                    score = min(score, results[-1].score)
                 # Clean up context snippet
                 if not context or context.strip() == "":
                     # Fall back to title if no body snippet
@@ -336,11 +929,21 @@ def search(
                 results.append(SearchResult(
                     title=title or "Untitled",
                     path=path,
-                    score=abs(score),  # BM25 returns negative scores; abs for clarity
-                    context=context
+                    score=score,
+                    context=context,
+                    section=section or ROOT_SECTION,
+                    page_type=kind or KIND_PAGE,
+                    fragment=pages.get(doc),
                 ))
+                docs.append(doc)
 
-            return results
+            if pages:
+                _place_member_pages(
+                    con, results, docs, pages, member,
+                    position=len(exact_docs),
+                    section=scope.removesuffix("/") if scoped else None,
+                )
+            return results[:limit]
 
         finally:
             con.close()
@@ -351,4 +954,3 @@ def search(
         raise IndexError(f"Search query failed: {e}")
     except Exception as e:
         raise IndexError(f"Search error: {e}")
-

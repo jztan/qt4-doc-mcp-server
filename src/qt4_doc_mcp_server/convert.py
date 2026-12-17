@@ -1,20 +1,19 @@
 """HTML extraction, link normalization, section slicing, and HTML→Markdown.
 
-This module uses BeautifulSoup and markdownify when available; otherwise
-falls back to a simple text converter. See DESIGN.md for detailed rules.
+This module parses pages with BeautifulSoup and converts them to Markdown
+with markdownify. See DESIGN.md for detailed rules.
 """
 from __future__ import annotations
 
+import re
 from typing import TypedDict, List
 from urllib.parse import urljoin, urlparse, urlunparse
 
+import markdownify
+from bs4 import BeautifulSoup, PageElement, Tag
+
 from .errors import DocumentationError
 from .fetcher import canonicalize_path, html_to_markdown_path
-
-try:
-    from bs4 import BeautifulSoup
-except Exception:  # pragma: no cover - optional dep
-    BeautifulSoup = None  # type: ignore
 
 
 class ConversionResult(TypedDict):
@@ -23,31 +22,9 @@ class ConversionResult(TypedDict):
     links: List[dict]
 
 
-def _get_soup(html: str):
-    if BeautifulSoup is None:
-        return None
-    # Prefer lxml if present
-    parser = "lxml"
-    try:
-        return BeautifulSoup(html, parser)
-    except Exception:
-        return BeautifulSoup(html, "html.parser")
-
-
 def extract_main(html: str):
-    """Return (soup, main_element, title).
-
-    If BeautifulSoup is unavailable, returns (None, None, simple_title).
-    """
-    soup = _get_soup(html)
-    if soup is None:
-        # crude title extraction
-        title = ""
-        start = html.lower().find("<title>")
-        end = html.lower().find("</title>")
-        if start != -1 and end != -1 and end > start:
-            title = html[start + 7 : end].strip()
-        return None, None, title
+    """Return (soup, main_element, title)."""
+    soup = BeautifulSoup(html, "lxml")
 
     # Strip common chrome.  Qt 5/6 place the actual page body inside
     # div.header#qtdocheader, so only remove header elements that do not
@@ -87,9 +64,6 @@ def normalize_links(root, document_path: str) -> List[dict]:
     direct use with ``read_documentation``.
     """
     links: List[dict] = []
-    if root is None or BeautifulSoup is None:
-        return links
-
     base_url = "https://local.invalid/" + document_path
     for a in root.find_all("a"):
         href = a.get("href")
@@ -139,8 +113,6 @@ def collect_links(root, document_path: str) -> List[dict]:
     normalized by ``normalize_links`` (running that again would fail on the
     converted ``.md`` hrefs)."""
     links: List[dict] = []
-    if root is None or BeautifulSoup is None:
-        return links
     base_url = "https://local.invalid/" + document_path
     for a in root.find_all("a"):
         href = a.get("href")
@@ -150,6 +122,32 @@ def collect_links(root, document_path: str) -> List[dict]:
     return links
 
 
+# The target of an inline Markdown link: "[text](target)" or "[text](<target>)".
+_MARKDOWN_LINK_TARGET_RE = re.compile(r"\]\(\s*<?([^)\s>]+)")
+
+
+def links_in_markdown(markdown: str, document_path: str, links: List[dict]) -> List[dict]:
+    """Return the links whose targets appear in markdown, each once, in order.
+
+    A paged read returns part of a page; listing every link of the page with
+    each part would repeat them all (a large class page has thousands).
+    """
+    base_url = "https://local.invalid/" + document_path
+    targets = set()
+    for href in _MARKDOWN_LINK_TARGET_RE.findall(markdown):
+        entry = _link_entry("", href, base_url)
+        targets.add(entry.get("path") or entry.get("url"))
+    kept: List[dict] = []
+    seen = set()
+    for link in links:
+        target = link.get("path") or link.get("url")
+        key = (link.get("text"), target)
+        if target in targets and key not in seen:
+            seen.add(key)
+            kept.append(dict(link))
+    return kept
+
+
 def _heading_level(tag) -> int | None:
     name = getattr(tag, "name", None)
     if name and len(name) == 2 and name[0].lower() == "h" and name[1].isdigit():
@@ -157,16 +155,68 @@ def _heading_level(tag) -> int | None:
     return None
 
 
+# An overload anchor's numeric suffix: Qt numbers a member's later overloads
+# '#connect-2' (Qt 4) or '#connect-1' (Qt 6).
+_OVERLOAD_SUFFIX_RE = re.compile(r"-\d+$")
+
+
+def _unit_level(tag: PageElement | None) -> int | None:
+    """Return the heading level a tag starts a section at, or None.
+
+    A heading starts one, and so does an element holding only headings, such
+    as Qt 6's ``div.fngroup`` of overloads that share one description.
+    """
+    level = _heading_level(tag)
+    if level is not None:
+        return level
+    children = tag.find_all(True, recursive=False) if hasattr(tag, "find_all") else []
+    levels = [_heading_level(child) for child in children]
+    if levels and None not in levels:
+        return min(levels)
+    return None
+
+
+def _section_nodes(start: Tag, level: int) -> list[PageElement]:
+    """Return a section's start and the siblings before the next section of its level or above."""
+    nodes = [start]
+    for sib in start.find_next_siblings():
+        sib_level = _unit_level(sib)
+        if sib_level is not None and sib_level <= level:
+            break
+        nodes.append(sib)
+    return nodes
+
+
+def _anchors(tag: Tag) -> set[str]:
+    """Return the ids and anchor names on a tag and its descendants."""
+    names = {tag.get("id"), tag.get("name")}
+    names.update(el["id"] for el in tag.find_all(id=True))
+    names.update(el["name"] for el in tag.find_all(attrs={"name": True}))
+    return {name for name in names if name}
+
+
 def slice_fragment(soup, root, fragment: str | None, section_only: bool):
-    if not fragment or root is None or BeautifulSoup is None:
+    """Return root, or with section_only the section the fragment names.
+
+    With section_only, a fragment that is not on the page gives None.
+
+    A member's section comes with its overloads: '#connect' also returns the
+    '#connect-2', ... (Qt 4) or '#connect-1', ... (Qt 6) sections within the
+    same enclosing section, wherever they are (Qt 6 does not always keep them
+    together), so one read covers every overload.  A numbered fragment
+    returns just that overload.
+    """
+    if not fragment:
         return root
     frag = fragment.lstrip("#")
     target = root.find(id=frag)
     if target is None:
         # legacy name anchors
         target = root.find(attrs={"name": frag})
-    if target is None or not section_only:
+    if not section_only:
         return root
+    if target is None:
+        return None
     # Qt docs mark anchors with empty <a name> tags placed inside the
     # heading (function docs) or just before it (guide sections); resolve
     # the anchor to the heading that owns the section.
@@ -178,32 +228,29 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     if heading is None:
         return target
     level = _heading_level(heading)
+    # A heading in a group of headings shares the description after the group.
+    start = heading.parent if _unit_level(heading.parent) == level else heading
     # Collect the section's nodes before moving any of them: appending to
     # the wrapper detaches a node, which would break sibling traversal.
-    nodes = [heading]
-    for sib in heading.find_next_siblings():
-        sib_level = _heading_level(sib)
-        if sib_level is not None and sib_level <= level:
-            break
-        nodes.append(sib)
+    nodes = _section_nodes(start, level)
+    if not _OVERLOAD_SUFFIX_RE.search(frag):
+        overload = re.compile(rf"{re.escape(frag)}-\d+")
+        sib = nodes[-1].find_next_sibling()
+        while sib is not None:
+            sib_level = _unit_level(sib)
+            if sib_level is not None and sib_level < level:
+                break  # the end of the enclosing section
+            if sib_level == level and any(overload.fullmatch(a) for a in _anchors(sib)):
+                section = _section_nodes(sib, level)
+                nodes.extend(section)
+                sib = section[-1].find_next_sibling()
+            else:
+                sib = sib.find_next_sibling()
     wrapper = soup.new_tag("div")
     for node in nodes:
         wrapper.append(node)
     return wrapper
 
 
-def _to_markdown_fallback(root) -> str:
-    # Strip tags crudely
-    txt = root.get_text("\n" if hasattr(root, "get_text") else " ", strip=True)
-    return txt
-
-
 def to_markdown(root) -> str:
-    if root is None:
-        return ""
-    try:
-        import markdownify
-
-        return markdownify.markdownify(str(root), heading_style="ATX")
-    except Exception:  # pragma: no cover - optional dep fallback
-        return _to_markdown_fallback(root)
+    return markdownify.markdownify(str(root), heading_style="ATX")

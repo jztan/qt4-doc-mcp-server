@@ -11,6 +11,7 @@ from qt4_doc_mcp_server.config import (
     probe_fts5,
 )
 from qt4_doc_mcp_server.search import (
+    IndexError as SearchIndexError,
     build_index,
     search,
     SearchResult,
@@ -20,8 +21,6 @@ from qt4_doc_mcp_server.search import (
 )
 from qt4_doc_mcp_server.tools import configure_from_settings, search_documentation
 from qt4_doc_mcp_server.search_cli import search_cli_main
-
-pytest.importorskip("bs4")
 
 
 @pytest.fixture()
@@ -374,3 +373,34 @@ def test_build_index_deterministic(sample_settings: Settings) -> None:
     assert stats1 == stats2, "Stats should be identical"
     # Note: Size might vary slightly due to SQLite internals, but should be very close
     assert abs(size1 - size2) < 10000, "Index size should be nearly identical"
+
+
+def test_failed_rebuild_keeps_the_current_index(sample_settings: Settings) -> None:
+    """A rebuild writes a temporary file, so a failure leaves the index in place."""
+    db_path = sample_settings.index_db_path
+    build_index(db_path, sample_settings.qt_doc_base)
+
+    def fail(current: int, total: int, path: Path) -> None:
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(SearchIndexError, match="interrupted"):
+        build_index(db_path, sample_settings.qt_doc_base, progress_callback=fail)
+    assert index_is_current(db_path)
+    assert search(db_path, "QString")
+    assert sorted(p.name for p in db_path.parent.iterdir() if p.name.startswith("fts")) == [
+        "fts.sqlite"
+    ]
+
+
+def test_rebuild_removes_files_left_beside_the_index(sample_settings: Settings) -> None:
+    """Leftovers of an interrupted build and of a WAL-mode index are removed."""
+    db_path = sample_settings.index_db_path
+    build_index(db_path, sample_settings.qt_doc_base)
+    for name in ("fts.sqlite.tmp", "fts.sqlite.tmp-journal", "fts.sqlite-wal", "fts.sqlite-shm"):
+        (db_path.parent / name).write_bytes(b"stale")
+
+    build_index(db_path, sample_settings.qt_doc_base)
+    assert sorted(p.name for p in db_path.parent.iterdir() if p.name.startswith("fts")) == [
+        "fts.sqlite"
+    ]
+    assert search(db_path, "QString")

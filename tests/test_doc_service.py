@@ -7,12 +7,12 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from qt4_doc_mcp_server.cache import LRUCache, md_store_meta_path, md_store_path
 from qt4_doc_mcp_server.config import Settings, ensure_dirs, markdown_cache_dir
+from qt4_doc_mcp_server import doc_service
 from qt4_doc_mcp_server.doc_service import get_markdown_for_path
+from qt4_doc_mcp_server.errors import FragmentNotFoundError
 from qt4_doc_mcp_server.cli import warm_md_main
 from qt4_doc_mcp_server.config import markdown_cache_complete_path
 from qt4_doc_mcp_server.tools import configure_from_settings, read_documentation
-
-pytest.importorskip("bs4")
 
 
 @pytest.fixture()
@@ -134,6 +134,24 @@ def test_section_only_includes_section_body(sample_settings: Settings) -> None:
     assert "Section content" in doc.markdown
 
 
+def test_section_only_converts_only_the_section(
+    sample_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A section read does not convert the whole page to Markdown."""
+    converted: list[str] = []
+    convert = doc_service.to_markdown
+
+    def recording(root):
+        converted.append(convert(root))
+        return converted[-1]
+
+    monkeypatch.setattr(doc_service, "to_markdown", recording)
+    get_markdown_for_path(
+        _document_path(), sample_settings, None, fragment="#section", section_only=True
+    )
+    assert len(converted) == 1 and "Section content" in converted[0]
+
+
 def test_section_only_resolves_name_anchor_before_heading(
     qt4_anchor_settings: Settings,
 ) -> None:
@@ -188,12 +206,43 @@ def test_read_documentation_returns_section_only(sample_settings: Settings) -> N
     configure_from_settings(sample_settings)
     result_full = asyncio.run(read_documentation(_document_path()))
     result_section = asyncio.run(
-        read_documentation(_document_path(), fragment="#section", section_only=True)
+        read_documentation(
+            _document_path(), fragment="#section", section_only=True, include_links=True
+        )
     )
 
     assert len(result_section["markdown"]) < len(result_full["markdown"])  # smaller slice
     assert result_section["links"]
     assert any("#anchor" in link["path"] for link in result_section["links"])
+
+
+def test_read_documentation_lists_links_of_the_returned_part(tmp_path: Path) -> None:
+    """A paged read lists only the links in the returned part, each once."""
+    first = "".join('<p>See <a href="qfirst.html">QFirst</a>.</p>' for _ in range(30))
+    second = "".join('<p>See <a href="sub/qsecond.html#x">QSecond</a>.</p>' for _ in range(30))
+    (tmp_path / "qpaged.html").write_text(
+        f'<html><body><div class="mainContent"><h1>Paged</h1>{first}{second}</div></body></html>',
+        encoding="utf-8",
+    )
+    settings = Settings(qt_doc_base=tmp_path, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    configure_from_settings(settings)
+
+    head = asyncio.run(read_documentation("qpaged.md", max_length=200, include_links=True))
+    assert head["links"] == [{"text": "QFirst", "path": "qfirst.md"}]
+    total = head["content_info"]["total_length"]
+    tail = asyncio.run(read_documentation("qpaged.md", start_index=total - 200, include_links=True))
+    assert tail["links"] == [{"text": "QSecond", "path": "sub/qsecond.md#x"}]
+    whole = asyncio.run(read_documentation("qpaged.md", max_length=total, include_links=True))
+    assert [link["text"] for link in whole["links"]] == ["QFirst", "QSecond"]
+
+
+def test_read_documentation_omits_links_by_default(sample_settings: Settings) -> None:
+    configure_from_settings(sample_settings)
+    result = asyncio.run(read_documentation(_document_path()))
+
+    assert "links" not in result
+    assert "](" in result["markdown"]  # the Markdown keeps its own links
 
 
 def test_read_documentation_applies_default_max_length(tmp_path: Path) -> None:
@@ -345,3 +394,113 @@ def test_forced_limited_warmup_clears_complete_marker(
     assert warm_md_main(["--force", "--limit", "1"]) == 0
     assert not markdown_cache_complete_path(settings).exists()
 
+
+
+@pytest.fixture()
+def overload_settings(tmp_path: Path) -> Settings:
+    """Qt 4 style (name anchors, from -2) and Qt 6 style (ids, from -1) overloads."""
+    html = """
+    <html><head><title>Overloads</title></head><body><div class="mainContent">
+      <h1>Overloads</h1>
+      <h2>Member Function Documentation</h2>
+      <h3 class="fn"><a name="connect"></a>connect(sender, signal)</h3>
+      <p>Qt 4 first connect.</p>
+      <h3 class="fn"><a name="connect-2"></a>connect(signal, method)</h3>
+      <p>Qt 4 second connect.</p>
+      <h3 class="fn"><a name="connectNotify"></a>connectNotify()</h3>
+      <p>Notify body.</p>
+      <h3 class="fn" id="disconnect">disconnect(sender)</h3>
+      <p>Qt 6 first disconnect.</p>
+      <!-- an HTML comment between sections -->
+      <div class="fngroup">
+        <h3 class="fn fngroupitem" id="tokenize">tokenize(text)</h3>
+        <h3 class="fn fngroupitem" id="tokenize-1">tokenize(view)</h3>
+      </div>
+      <p>Shared tokenize description.</p>
+      <h3 class="fn" id="disconnect-1">disconnect(connection)</h3>
+      <p>Qt 6 second disconnect.</p>
+      <h3 class="fn" id="disconnect-2">disconnect(receiver)</h3>
+      <p>Qt 6 third disconnect.</p>
+      <h2>Related Non-Members</h2>
+      <h3 class="fn" id="disconnect-3">unrelated()</h3>
+      <p>Not an overload section.</p>
+    </div></body></html>
+    """
+    (tmp_path / "qoverloads.html").write_text(html, encoding="utf-8")
+    settings = Settings(qt_doc_base=tmp_path, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    return settings
+
+
+def _section(settings: Settings, fragment: str) -> str:
+    """Return the Markdown of one section_only read of qoverloads.md."""
+    return get_markdown_for_path(
+        "qoverloads.md", settings, None, fragment=fragment, section_only=True
+    ).markdown
+
+
+def test_section_only_includes_following_overloads(overload_settings: Settings) -> None:
+    """'#name' returns the member's overload sections that follow it."""
+    qt4 = _section(overload_settings, "#connect")
+    assert "Qt 4 first connect" in qt4 and "Qt 4 second connect" in qt4
+    assert "Notify body" not in qt4
+    # Qt 6 does not always keep overloads together.
+    qt6 = _section(overload_settings, "#disconnect")
+    assert "Qt 6 first disconnect" in qt6 and "Qt 6 third disconnect" in qt6
+    assert "Shared tokenize description" not in qt6
+    # Overloads end with the enclosing section.
+    assert "Not an overload section" not in qt6
+
+
+def test_section_only_reads_a_heading_group(overload_settings: Settings) -> None:
+    """Qt 6 overloads grouped under one description are returned with it."""
+    group = _section(overload_settings, "#tokenize-1")
+    assert "tokenize(text)" in group and "tokenize(view)" in group
+    assert "Shared tokenize description" in group
+    assert "Qt 6 second disconnect" not in group
+
+
+def test_section_only_stops_at_a_heading_group(overload_settings: Settings) -> None:
+    """The section before a group of headings ends where the group starts."""
+    disconnect = _section(overload_settings, "#disconnect")
+    assert "Qt 6 first disconnect" in disconnect
+    assert "Shared tokenize description" not in disconnect
+
+
+def test_section_only_numbered_fragment_returns_one_overload(
+    overload_settings: Settings,
+) -> None:
+    """'#name-N' returns just that overload."""
+    second = _section(overload_settings, "#disconnect-1")
+    assert "Qt 6 second disconnect" in second
+    assert "Qt 6 first disconnect" not in second
+    assert "Qt 6 third disconnect" not in second
+
+
+def test_read_documentation_accepts_a_fragment_in_the_path(sample_settings: Settings) -> None:
+    """A path copied from a Markdown link ('page.md#anchor') reads that fragment."""
+    configure_from_settings(sample_settings)
+    expected = asyncio.run(
+        read_documentation(_document_path(), fragment="#section", section_only=True)
+    )
+    result = asyncio.run(read_documentation(_document_path() + "#section", section_only=True))
+
+    assert result["markdown"] == expected["markdown"]
+    assert result["path"] == expected["path"]
+
+
+def test_section_only_missing_fragment_raises(overload_settings: Settings) -> None:
+    """A section_only read of a fragment not on the page is an error, not the whole page."""
+    with pytest.raises(FragmentNotFoundError):
+        _section(overload_settings, "#nosuch")
+
+
+def test_read_documentation_reports_a_missing_fragment(overload_settings: Settings) -> None:
+    """The tool names the missing fragment; without section_only it does not matter."""
+    configure_from_settings(overload_settings)
+    with pytest.raises(ToolError, match="FragmentNotFound.*#nosuch.*without section_only"):
+        asyncio.run(
+            read_documentation("qoverloads.md", fragment="#nosuch", section_only=True)
+        )
+    whole = asyncio.run(read_documentation("qoverloads.md", fragment="#nosuch"))
+    assert "Qt 4 first connect" in whole["markdown"]

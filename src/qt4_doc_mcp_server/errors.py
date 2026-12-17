@@ -35,6 +35,13 @@ class NotFoundError(DocumentationError):
         super().__init__("NotFound", message)
 
 
+class FragmentNotFoundError(DocumentationError):
+    """A section_only read named a fragment that is not on the page."""
+
+    def __init__(self, message: str):
+        super().__init__("FragmentNotFound", message)
+
+
 class FetchError(DocumentationError):
     def __init__(self, message: str):
         super().__init__("FetchError", message)

@@ -5,6 +5,95 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- Two-word `Class member` queries (`QWidget setGeometry`, `setGeometry
+  QWidget`: a capitalized class and a lower-case member) are treated like
+  `Class::member` when the index documents that member for the class, as an
+  anchor on its page or a link on its member list: the class reference ranks
+  first, followed by the page documenting the member with its `fragment`.
+  Other queries, such as `event loop` or `Qt event`, rank as plain words
+- MCP server instructions that name the documentation set and tell the model
+  to check its APIs with `search_documentation` before answering from memory
+- For a `Class::member` query, `search_documentation` places the page
+  documenting that member right after the class page, with the member's
+  `fragment` (`QWidget::setGeometry` gives `#geometry-prop` in Qt 4). For an
+  inherited member this is the base class page the class's member list links
+  to (`QPushButton::clicked` is documented by QAbstractButton). The member can
+  then be read directly with `read_documentation` and `section_only`. Such a
+  read of `#name` also returns the member's overloads (`#name-2`, ... in Qt
+  4, `#name-1`, ... in Qt 6) from the same section of the page; a numbered
+  fragment returns just that overload
+- A one-word `search_documentation` query naming a global function or macro
+  (`qobject_cast`, `Q_OBJECT`, `QStringLiteral`) places the class or header
+  page documenting it first, after any page named after the query, with its
+  `fragment`: such a name is an anchor on at most three pages
+- `QT_DOC_NAME` and `QT_DOC_DESCRIPTION` settings name the documentation set
+  in the MCP tool descriptions, so several server instances can be told apart
+- `section` and `page_type` fields on `search_documentation` results. A
+  section is the page's top-level documentation directory (`root` for pages at
+  the documentation root), so results from Qt 5/6 trees, which keep each
+  module in its own folder such as `qtcore/`, name their module
+- `scope` accepts a section name (case-insensitive) to search only that
+  section; invalid scopes list the available sections, and the search tool
+  description names them (all of them when there are ten or fewer, otherwise
+  their count and the largest few). A trailing `/` always names a directory,
+  so a folder called `all` is `all/`
+
+### Changed
+- `search_documentation` fills its results with pages that have any of the
+  query's words when too few have all of them, after those that do:
+  `deprecated QRegExp replacement` found one unrelated page in Qt 6, and now
+  also the QRegExp class and the Qt 6 porting guide
+- `read_documentation` with `section_only` converts only the section to
+  Markdown, not the whole page: reading one member of Qt 6's QWidget takes
+  about 0.5 s instead of 1 s
+- `read_documentation` accepts a path ending in `#fragment`, as links in the
+  Markdown are written, instead of rejecting it; an explicit `fragment` wins
+- The `read_documentation` description explains that paths come from search
+  results (flat in Qt 4, per module in Qt 5/6), how to continue a long page,
+  and how to read one class member with a fragment and `section_only`; its
+  path example no longer gives a Qt 5/6 path for every docset
+- `read_documentation` returns the `links` list only when called with
+  `include_links=True`, and then lists only the links in the returned part of
+  a page, each once, instead of every link of the page with every part. The
+  Markdown keeps its links either way. A part of a large class page (QWidget)
+  shrinks from about 129,000 to about 20,000 characters, or about 40,000 with
+  links
+- The search index stores each page's section, page type and entity name,
+  and its member anchors. **The index format version is now 3**; existing
+  indexes are reported as outdated, so rebuild them with `qt-doc-build-index`
+- Search ranking weights title matches above headings and body, ranks pages
+  whose title names exactly the queried class or topic first (`QML Item`
+  matches both the Qt 5/6 `Item QML Type` and the Qt 4 `QML Item Element`),
+  and demotes member lists (`-members`), obsolete and Qt 3 support pages,
+  and Qt 4 example file listings (`main.cpp Example File`), which
+  previously outranked class reference pages. `score` still decreases down
+  the results, so sorting by it keeps this order
+
+### Fixed
+- `read_documentation` with `section_only` no longer returns the whole page
+  when the fragment is not on it. A member documented there under another
+  anchor is returned from that section (`#geometry` in Qt 6 and
+  `#setGeometry` in Qt 4 read `#geometry-prop`), with the anchor in the
+  result's `fragment`; otherwise a `FragmentNotFound` error says so and, for
+  an inherited member, names the page documenting it
+- `read_documentation` of a path with no page names the indexed pages with
+  that file name (`qwidget.md` gives `qtwidgets/qwidget.md` in Qt 6) instead
+  of the local file it looked for
+- `search_documentation` no longer fails with FTS5 syntax errors on ordinary
+  queries such as `QTcpSocket::readyRead` or `run a script from C++`: plain
+  queries are matched as quoted terms (all terms, then any term), while
+  queries using FTS5 syntax still run as written and fall back to plain terms
+  if they do not parse
+- Rebuilding the search index no longer deletes the current index first: the
+  new index is built in a temporary file and swapped in when complete, so
+  searches keep working during a rebuild, a failed rebuild keeps the old
+  index, and stale WAL files cannot be applied to the new one
+- `read_documentation` with `section_only` returns the shared description of
+  Qt 6 members whose overloads are grouped under one heading
+  (`div.fngroup`), and the section before such a group no longer runs into it
+
 ## [0.7.0] - 2026-07-20
 ### Added
 - Docker support: multi-stage Dockerfile (non-root, healthcheck), docker-compose

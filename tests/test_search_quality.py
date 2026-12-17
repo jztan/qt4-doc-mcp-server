@@ -1,0 +1,802 @@
+"""Tests for search query handling, ranking, sections and indexing options."""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+
+import qt4_doc_mcp_server.search as search_module
+from qt4_doc_mcp_server.config import Settings, ensure_dirs
+from qt4_doc_mcp_server.search import (
+    INDEX_FORMAT_VERSION,
+    KIND_COMPAT,
+    KIND_MEMBERS,
+    KIND_OBSOLETE,
+    KIND_PAGE,
+    KIND_SOURCE,
+    ROOT_SECTION,
+    _exact_name_candidates,
+    _fts_query_attempts,
+    _page_kind,
+    _page_name,
+    build_index,
+    class_and_member,
+    index_is_current,
+    index_sections,
+    search,
+)
+from qt4_doc_mcp_server.tools import (
+    configure_from_settings,
+    read_documentation,
+    search_documentation,
+)
+
+
+def _qt_page(title: str, body: str) -> str:
+    """Return a Qt style page (h1 title inside div.mainContent)."""
+    return (
+        f"<html><head><title>Qt 4.8: {title}</title></head><body>"
+        f'<div class="mainContent"><h1>{title}</h1>{body}</div></body></html>'
+    )
+
+
+def _write(root: Path, rel: str, html: str) -> None:
+    """Write one HTML page below root, creating directories as needed."""
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(html, encoding="utf-8")
+
+
+@pytest.fixture()
+def qt_docs(tmp_path: Path) -> Path:
+    """A Qt doc tree: Qt 4 style pages at the root and a Qt 5 style qtnetwork/ module."""
+    root = tmp_path / "docs"
+    qobject_members = "".join(f"<li>QObject::fn{i}()</li>" for i in range(80))
+    pages = {
+        "index.html": _qt_page("Overview", "<p>Documentation overview.</p>"),
+        "qobject.html": _qt_page(
+            "QObject Class Reference",
+            "<p>The QObject class is the base class of all Qt objects.</p>",
+        ),
+        # Member lists repeat the class name once per member, so they
+        # out-score the class reference on raw BM25.
+        "qobject-members.html": _qt_page(
+            "List of All Members for QObject", f"<ul>{qobject_members}</ul>"
+        ),
+        "qsignalmapper-members.html": _qt_page(
+            "List of All Members for QSignalMapper", f"<ul>{qobject_members}</ul>"
+        ),
+        "qobject-obsolete.html": _qt_page(
+            "Obsolete Members for QObject", "<p>QObject QObject QObject QObject</p>"
+        ),
+        "qobject-qt3.html": _qt_page(
+            "Qt 3 Support Members for QObject", "<p>QObject QObject QObject</p>"
+        ),
+        "qtcpsocket.html": _qt_page(
+            "QTcpSocket Class Reference",
+            "<p>The QTcpSocket class provides a TCP socket. Inherits QAbstractSocket.</p>",
+        ),
+        "qiodevice.html": _qt_page(
+            "QIODevice Class Reference",
+            "<p>QIODevice::readyRead() is emitted when data is available. "
+            "QTcpSocket inherits readyRead. readyRead readyRead readyRead.</p>",
+        ),
+        "signalsandslots.html": _qt_page(
+            "Signals and Slots",
+            "<p>Signals and slots are used for communication between objects.</p>",
+        ),
+        "scripting.html": _qt_page(
+            "Making Applications Scriptable",
+            "<p>This guide shows how to run a script from C++ with "
+            "QScriptEngine::evaluate().</p>",
+        ),
+        "network-programming.html": _qt_page(
+            "Network Programming",
+            "<p>Use QNetworkAccessManager to send network requests.</p>",
+        ),
+        "qtnetwork/qnetworkaccessmanager.html": _qt_page(
+            "QNetworkAccessManager Class",
+            "<p>The QNetworkAccessManager class allows the application to send "
+            "network requests and receive replies.</p>",
+        ),
+        "qtnetwork/qnetworkaccessmanager-members.html": _qt_page(
+            "List of All Members for QNetworkAccessManager",
+            "<ul>"
+            + "".join(f"<li>QNetworkAccessManager::fn{i}()</li>" for i in range(40))
+            + "</ul>",
+        ),
+    }
+    for rel, html in pages.items():
+        _write(root, rel, html)
+    return root
+
+
+@pytest.fixture()
+def qt_settings(qt_docs: Path) -> Settings:
+    """Settings for qt_docs with a freshly built index."""
+    settings = Settings(qt_doc_base=qt_docs, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, qt_docs)
+    return settings
+
+
+def _paths(db: Path, query: str, **kwargs) -> list[str]:
+    """Return the result paths of a search, in rank order."""
+    return [r.path for r in search(db, query, **kwargs)]
+
+
+# --- Query sanitizing ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "how to run a script from C++",
+        "C++",
+        "QTcpSocket::readyRead",
+        "QTcpSocket::readyRead()",
+        "foo:bar",
+        "a-b",
+        "QString +",
+        '"unterminated phrase',
+        "(unbalanced",
+        "NOT",
+        "title:",
+        "#include <QObject>",
+        "::",
+        "()",
+        "*",
+        '"',
+        "^",
+        "(",
+    ],
+)
+def test_punctuated_queries_never_raise(qt_settings: Settings, query: str) -> None:
+    """Ordinary text with FTS5 operator characters must not raise syntax errors."""
+    search(qt_settings.index_db_path, query)
+
+
+def test_cpp_query_returns_results(qt_settings: Settings) -> None:
+    """A natural-language query containing C++ finds the relevant page."""
+    paths = _paths(qt_settings.index_db_path, "how to run a script from C++")
+    assert paths[0] == "scripting.md"
+
+
+def test_and_falls_back_to_or_for_multi_term_queries(qt_settings: Settings) -> None:
+    """When no page has every term, any-term matches are returned."""
+    paths = _paths(qt_settings.index_db_path, "QTcpSocket nonexistentword")
+    assert "qtcpsocket.md" in paths
+
+
+def test_single_unknown_term_returns_nothing(qt_settings: Settings) -> None:
+    """An unknown single term returns no results rather than widening."""
+    assert search(qt_settings.index_db_path, "QWebSocketServer") == []
+
+
+@pytest.mark.parametrize("query", ["QObject", "QObject signals", "title:QObject"])
+def test_database_errors_are_not_hidden(
+    qt_settings: Settings, monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    """A failing database raises for every query, not only multi-term ones."""
+
+    class LockedConnection:
+        def execute(self, *args: object) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(search_module, "_open_read_only", lambda db: LockedConnection())
+    with pytest.raises(search_module.IndexError, match="database is locked"):
+        search_module.search(qt_settings.index_db_path, query)
+
+
+def test_query_attempts_quote_plain_terms() -> None:
+    """Plain queries become quoted AND, then OR, term queries."""
+    assert _fts_query_attempts("C++") == ['"C"']
+    named = ("QTcpSocket", "readyRead")
+    assert _fts_query_attempts("QTcpSocket::readyRead", named) == [
+        '("QTcpSocket" AND "readyRead") OR (title : ("QTcpSocket"))',
+        '"QTcpSocket" OR "readyRead"',
+    ]
+    assert _fts_query_attempts("readyRead QTcpSocket", named) == [
+        '("readyRead" AND "QTcpSocket") OR (title : ("QTcpSocket"))',
+        '"readyRead" OR "QTcpSocket"',
+    ]
+    # Without a confirmed member the class gets no special treatment.
+    assert _fts_query_attempts("readyRead QTcpSocket") == [
+        '"readyRead" AND "QTcpSocket"',
+        '"readyRead" OR "QTcpSocket"',
+    ]
+    assert _fts_query_attempts("a b") == ['"a" AND "b"', '"a" OR "b"']
+    assert _fts_query_attempts("+++") == []
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("QWidget::setGeometry()", ("QWidget", "setGeometry")),
+        (" QWidget :: update", ("QWidget", "update")),
+        ("QWidget setGeometry", ("QWidget", "setGeometry")),
+        ("update() QWidget", ("QWidget", "update")),
+        ("QObject::", None),
+        ("event loop", None),
+        ("Drag Drop", None),
+        ("socket readyRead", None),
+        ("QObject QWidget", None),
+        ("QWidget setGeometry rect", None),
+    ],
+)
+def test_class_and_member(query: str, expected: tuple[str, str] | None) -> None:
+    """Qualified and two-word 'Class member' queries name a class member."""
+    assert class_and_member(query) == expected
+
+
+def test_query_attempts_keep_advanced_syntax_first() -> None:
+    """Queries using FTS5 syntax are tried verbatim first."""
+    assert _fts_query_attempts('"signals and slots"')[0] == '"signals and slots"'
+    assert _fts_query_attempts("QStr*")[0] == "QStr*"
+    assert _fts_query_attempts("title:QObject")[0] == "title:QObject"
+    assert _fts_query_attempts("QObject OR QWidget")[0] == "QObject OR QWidget"
+
+
+def test_advanced_fts_syntax_still_works(qt_settings: Settings) -> None:
+    """Phrases, prefixes, column filters, OR and NOT keep working."""
+    db = qt_settings.index_db_path
+    assert _paths(db, '"signals and slots"')[0] == "signalsandslots.md"
+    assert "qtcpsocket.md" in _paths(db, "QTcpSock*")
+    assert set(_paths(db, "title:QTcpSocket")) == {"qtcpsocket.md"}
+    or_paths = _paths(db, "QTcpSocket OR scriptable", limit=50)
+    assert "qtcpsocket.md" in or_paths and "scripting.md" in or_paths
+    not_paths = _paths(db, "QTcpSocket NOT QIODevice", limit=50)
+    assert "qtcpsocket.md" in not_paths and "qiodevice.md" not in not_paths
+
+
+def test_advanced_query_with_no_hits_is_not_widened(qt_settings: Settings) -> None:
+    """A valid explicit phrase that matches nothing returns nothing."""
+    assert search(qt_settings.index_db_path, '"slots and signals"') == []
+
+
+@pytest.mark.asyncio
+async def test_tool_punctuated_query_succeeds(qt_settings: Settings) -> None:
+    """The MCP tool accepts punctuated queries without a ToolError."""
+    configure_from_settings(qt_settings)
+    result = await search_documentation(query="QTcpSocket::readyRead")
+    assert result["results"][0]["path"] == "qtcpsocket.md"
+    result = await search_documentation(query="how to run a script from C++")
+    assert result["count"] > 0
+
+
+# --- Page metadata -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "title", "kind"),
+    [
+        ("qobject.md", "QObject Class Reference", KIND_PAGE),
+        ("qobject-members.md", "List of All Members for QObject", KIND_MEMBERS),
+        ("qtcore/qobject-members.md", "List of All Members for QObject", KIND_MEMBERS),
+        ("qsettings-obsolete.md", "Obsolete Members for QSettings", KIND_OBSOLETE),
+        ("qtcore/qobject-obsolete.md", "Obsolete Members for QObject", KIND_OBSOLETE),
+        ("qsettings-qt3.md", "Qt 3 Support Members for QSettings", KIND_COMPAT),
+        ("network-fortuneclient-client-cpp.md", "client.cpp Example File", KIND_SOURCE),
+        ("declarative-x-main-qml.md", "main.qml Example File", KIND_SOURCE),
+        ("network-fortuneclient.md", "Fortune Client Example", KIND_PAGE),
+        ("signalsandslots.md", "Signals & Slots", KIND_PAGE),
+    ],
+)
+def test_page_kind(path: str, title: str, kind: str) -> None:
+    """Pages are classified by Qt naming conventions."""
+    assert _page_kind(path, title) == kind
+
+
+@pytest.mark.parametrize(
+    ("title", "name"),
+    [
+        ("QObject Class Reference", "qobject"),
+        ("QObject Class", "qobject"),
+        ("Item QML Type", "item"),
+        ("QML ListView Element", "listview"),
+        ("QML Basic Type: int", "int"),
+        ("QML Visual Elements", "qml visual elements"),
+        ("QtCore Module", "qtcore"),
+        ("Qt Namespace Reference", "qt"),
+        ("Signals and Slots", "signals and slots"),
+        ("Signals & Slots", "signals and slots"),
+    ],
+)
+def test_page_name(title: str, name: str) -> None:
+    """Entity names strip reference suffixes and treat '&' as 'and'."""
+    assert _page_name(title, KIND_PAGE) == name
+
+
+def test_demoted_pages_have_no_name() -> None:
+    """Demoted page kinds get no name, so no exact-name boost."""
+    assert _page_name("List of All Members for QObject", KIND_MEMBERS) == ""
+
+
+# --- Index versioning ----------------------------------------------------
+
+
+def test_previous_index_format_is_outdated(qt_settings: Settings) -> None:
+    """Indexes built before the schema change must be detected as stale."""
+    db = qt_settings.index_db_path
+    assert index_is_current(db)
+    con = sqlite3.connect(db)
+    try:
+        con.execute(
+            "UPDATE meta SET value = ? WHERE key = 'index_format_version'",
+            (str(int(INDEX_FORMAT_VERSION) - 1),),
+        )
+        con.commit()
+    finally:
+        con.close()
+    assert not index_is_current(db)
+    assert index_sections(db) == {}
+
+
+# --- Sections and scope --------------------------------------------------
+
+
+def test_results_report_section_and_page_type(qt_settings: Settings) -> None:
+    """Results carry their section and page type."""
+    db = qt_settings.index_db_path
+    results = {r.path: r for r in search(db, "QNetworkAccessManager", limit=20)}
+    page = results["qtnetwork/qnetworkaccessmanager.md"]
+    assert (page.section, page.page_type) == ("qtnetwork", KIND_PAGE)
+    members = results["qtnetwork/qnetworkaccessmanager-members.md"]
+    assert (members.section, members.page_type) == ("qtnetwork", KIND_MEMBERS)
+    assert results["network-programming.md"].section == ROOT_SECTION
+
+
+def test_index_records_sections(qt_settings: Settings) -> None:
+    """The index records page counts per section."""
+    sections = index_sections(qt_settings.index_db_path)
+    assert sections == {"qtnetwork": 2, ROOT_SECTION: 11}
+
+
+def test_search_scope_filters_section(qt_settings: Settings) -> None:
+    """A section scope returns only pages from that section."""
+    db = qt_settings.index_db_path
+    scoped = search(db, "QNetworkAccessManager", limit=20, scope="qtnetwork")
+    assert scoped and all(r.section == "qtnetwork" for r in scoped)
+    rooted = search(db, "QNetworkAccessManager", limit=20, scope=ROOT_SECTION)
+    assert rooted and all(r.section == ROOT_SECTION for r in rooted)
+
+
+@pytest.mark.asyncio
+async def test_tool_scope_accepts_sections(qt_settings: Settings) -> None:
+    """The tool accepts a section scope case-insensitively."""
+    configure_from_settings(qt_settings)
+    result = await search_documentation(query="QNetworkAccessManager", scope="QtNetwork")
+    assert result["count"] > 0
+    assert {r["section"] for r in result["results"]} == {"qtnetwork"}
+    assert {"section", "page_type"} <= set(result["results"][0])
+
+
+@pytest.mark.asyncio
+async def test_tool_invalid_scope_lists_sections(qt_settings: Settings) -> None:
+    """An invalid scope error lists 'all' and the index sections."""
+    configure_from_settings(qt_settings)
+    with pytest.raises(ToolError) as exc_info:
+        await search_documentation(query="QObject", scope="nope")
+    message = str(exc_info.value)
+    assert "Invalid scope" in message and "qtnetwork" in message and "all" in message
+
+
+@pytest.mark.asyncio
+async def test_tool_scope_reaches_a_folder_named_all(tmp_path: Path) -> None:
+    """'all' searches everything; 'all/' searches a top-level folder named all."""
+    root = tmp_path / "docs"
+    _write(root, "all/widget.html", _qt_page("Widget Class", "<p>Widget in all.</p>"))
+    _write(root, "other/widget.html", _qt_page("Widget Overview", "<p>Widget elsewhere.</p>"))
+    settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, root)
+    configure_from_settings(settings)
+    everything = await search_documentation(query="Widget", scope="all")
+    assert {r["section"] for r in everything["results"]} == {"all", "other"}
+    folder = await search_documentation(query="Widget", scope="all/")
+    assert {r["section"] for r in folder["results"]} == {"all"}
+    with pytest.raises(ToolError, match="all/"):
+        await search_documentation(query="Widget", scope="nope")
+
+
+def test_index_sections_of_missing_index(tmp_path: Path) -> None:
+    """index_sections is empty for a missing index."""
+    assert index_sections(tmp_path / "missing.sqlite") == {}
+
+
+# --- Ranking -------------------------------------------------------------
+
+
+def test_qt_class_outranks_members_obsolete_and_qt3(qt_settings: Settings) -> None:
+    """A Qt class page outranks member, obsolete and Qt 3 pages."""
+    paths = _paths(qt_settings.index_db_path, "QObject", limit=10)
+    assert paths[0] == "qobject.md"
+    for demoted in ("qobject-members.md", "qsignalmapper-members.md",
+                    "qobject-obsolete.md", "qobject-qt3.md"):
+        assert paths.index(demoted) > 0
+
+
+@pytest.mark.parametrize("query", ["QObject", "QTcpSocket::readyRead", "QNetworkAccessManager"])
+def test_scores_follow_result_order(qt_settings: Settings, query: str) -> None:
+    """Sorting results by score keeps the ranked order."""
+    scores = [r.score for r in search(qt_settings.index_db_path, query, limit=20)]
+    assert len(scores) > 1
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_member_lists_still_findable(qt_settings: Settings) -> None:
+    """Demotion lowers member lists but does not remove them."""
+    paths = _paths(qt_settings.index_db_path, "QObject", limit=20)
+    assert "qobject-members.md" in paths
+
+
+def test_guide_title_match_ranks_first(qt_settings: Settings) -> None:
+    """A guide whose title equals the query ranks first."""
+    assert _paths(qt_settings.index_db_path, "signals and slots")[0] == "signalsandslots.md"
+
+
+def test_qualified_member_query_finds_class_page(qt_settings: Settings) -> None:
+    """'Class::member' finds the class reference page first."""
+    paths = _paths(qt_settings.index_db_path, "QTcpSocket::readyRead")
+    assert paths[0] == "qtcpsocket.md"
+
+
+@pytest.mark.parametrize(
+    ("query", "names"),
+    [
+        ("QObject", ["qobject"]),
+        ("QObject Class", ["qobject class", "qobject"]),
+        ("QTcpSocket::readyRead()", ["qtcpsocket::readyread", "qtcpsocket"]),
+        ("QWidget setGeometry", ["qwidget setgeometry", "qwidget"]),
+        ("update() QWidget", ["update() qwidget", "qwidget"]),
+        ("QML Item", ["qml item", "item"]),
+        ("Item QML Type", ["item qml type", "item"]),
+        ("QML ListView Element", ["qml listview element", "listview"]),
+    ],
+)
+def test_exact_name_candidates(query: str, names: list[str]) -> None:
+    """Queries match page names with page-type words and a leading QML dropped."""
+    assert _exact_name_candidates(query, class_and_member(query)) == names
+
+
+def test_qml_type_query_finds_qml_type_page(tmp_path: Path) -> None:
+    """'QML Item' finds the Item QML type before pages that mention it more."""
+    root = tmp_path / "docs"
+    mentions = " ".join(["QML Item"] * 20)
+    _write(root, "qtquick/qml-qtquick-item.html", _qt_page(
+        "Item QML Type", "<p>A basic visual QML type.</p>"))
+    _write(root, "qtquick/qtquick-visualcanvas-scenegraph.html", _qt_page(
+        "Qt Quick Scene Graph", f"<p>{mentions}</p>"))
+    _write(root, "qtquick/qml-qtquick-listview.html", _qt_page(
+        "ListView QML Type", f"<p>Each delegate is a QML Item. {mentions}</p>"))
+    db = tmp_path / "index.db"
+    build_index(db, root)
+    assert _paths(db, "QML Item")[0] == "qtquick/qml-qtquick-item.md"
+
+
+def test_qt4_qml_element_query_finds_element_page(tmp_path: Path) -> None:
+    """Qt 4 'QML ListView Element' pages match 'QML ListView' and 'ListView'."""
+    root = tmp_path / "docs"
+    mentions = " ".join(["ListView"] * 20)
+    _write(root, "qml-listview.html", _qt_page(
+        "QML ListView Element", "<p>The ListView item provides a list view.</p>"))
+    _write(root, "qml-listview-members.html", _qt_page(
+        "List of All Members for ListView", f"<p>{mentions}</p>"))
+    _write(root, "declarative-modelviews-listview.html", _qt_page(
+        "Models and Views: ListView Example", f"<p>{mentions}</p>"))
+    db = tmp_path / "index.db"
+    build_index(db, root)
+    assert _paths(db, "QML ListView")[0] == "qml-listview.md"
+    assert _paths(db, "ListView")[0] == "qml-listview.md"
+
+
+def test_example_files_rank_below_guides(tmp_path: Path) -> None:
+    """Qt 4 example file listings rank below pages that explain the class."""
+    root = tmp_path / "docs"
+    uses = " ".join(["QSettings settings; settings.value();"] * 15)
+    _write(root, "qsettings.html", _qt_page(
+        "QSettings Class Reference", "<p>The QSettings class provides settings.</p>"))
+    _write(root, "mainwindows-application.html", _qt_page(
+        "Application Example", "<p>The example stores its window state with QSettings.</p>"))
+    for name in ("mainwindow", "settingstree", "locationdialog"):
+        _write(root, f"tools-settingseditor-{name}-cpp.html", _qt_page(
+            f"{name}.cpp Example File", f"<pre>{uses}</pre>"))
+    db = tmp_path / "index.db"
+    build_index(db, root)
+    results = search(db, "QSettings", limit=10)
+    assert [r.path for r in results[:2]] == ["qsettings.md", "mainwindows-application.md"]
+    assert {r.page_type for r in results[2:]} == {KIND_SOURCE}
+
+
+# --- Member fragments ----------------------------------------------------
+
+
+@pytest.fixture()
+def member_settings(tmp_path: Path) -> Settings:
+    """Indexed Qt 4 style class pages with member anchors."""
+    root = tmp_path / "docs"
+    _write(root, "qwidget.html", _qt_page(
+        "QWidget Class Reference",
+        '<p>Use <a href="qwidget.html#geometry-prop">setGeometry</a>() to move it.</p>'
+        '<h3 class="fn"><a name="geometry-prop"></a>geometry : QRect</h3><p>Geometry.</p>'
+        '<h3 class="fn"><a name="update"></a>void QWidget::update ()</h3><p>Repaints.</p>',
+    ))
+    _write(root, "qiodevice.html", _qt_page(
+        "QIODevice Class Reference",
+        '<h3 class="fn"><a name="readyRead"></a>void QIODevice::readyRead ()</h3>'
+        "<p>Emitted when data is available. QTcpSocket emits readyRead.</p>",
+    ))
+    _write(root, "qtcpsocket.html", _qt_page(
+        "QTcpSocket Class Reference", "<p>The QTcpSocket class provides a TCP socket.</p>",
+    ))
+    _write(root, "qtcpsocket-members.html", _qt_page(
+        "List of All Members for QTcpSocket",
+        '<ul><li><a href="qiodevice.html#readyRead">readyRead</a>()</li></ul>',
+    ))
+    # QPushButton::clicked is documented on a page that never names QPushButton;
+    # QDialogButtonBox has a clicked signal of its own.
+    _write(root, "qpushbutton.html", _qt_page(
+        "QPushButton Class Reference", "<p>The QPushButton widget provides a command button.</p>",
+    ))
+    _write(root, "qpushbutton-members.html", _qt_page(
+        "List of All Members for QPushButton",
+        '<ul><li><a href="qabstractbutton.html#clicked">clicked</a>()</li></ul>',
+    ))
+    _write(root, "qabstractbutton.html", _qt_page(
+        "QAbstractButton Class Reference",
+        '<h3 class="fn"><a name="clicked"></a>void QAbstractButton::clicked ()</h3>'
+        "<p>This signal is emitted when the button is clicked.</p>",
+    ))
+    _write(root, "qdialogbuttonbox.html", _qt_page(
+        "QDialogButtonBox Class Reference",
+        '<h3 class="fn"><a name="clicked"></a>void QDialogButtonBox::clicked ()</h3>'
+        "<p>Emitted when a QPushButton in the box is clicked.</p>",
+    ))
+    settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, root)
+    configure_from_settings(settings)
+    return settings
+
+
+async def _fragments(query: str) -> dict[str, str | None]:
+    """Return {path: fragment or None} for a search_documentation call."""
+    result = await search_documentation(query=query)
+    return {r["path"]: r.get("fragment") for r in result["results"]}
+
+
+@pytest.mark.asyncio
+async def test_member_query_results_carry_the_member_fragment(member_settings: Settings) -> None:
+    """'Class::member' results point at the member's anchor on their page."""
+    assert (await _fragments("QWidget::update()"))["qwidget.md"] == "#update"
+    # A property access function is documented under the property.
+    assert (await _fragments("QWidget::setGeometry"))["qwidget.md"] == "#geometry-prop"
+    # Only a page that documents the member gets a fragment.
+    inherited = await _fragments("QTcpSocket::readyRead")
+    assert inherited["qtcpsocket.md"] is None
+    assert inherited["qiodevice.md"] == "#readyRead"
+
+
+@pytest.mark.asyncio
+async def test_inherited_member_page_follows_the_class_page(member_settings: Settings) -> None:
+    """The page documenting an inherited member is added below the class page."""
+    result = await search_documentation(query="QPushButton::clicked")
+    found = [(r["path"], r.get("fragment")) for r in result["results"]]
+    assert found[:2] == [("qpushbutton.md", None), ("qabstractbutton.md", "#clicked")]
+    # Another class's member of the same name gets no fragment.
+    assert ("qdialogbuttonbox.md", None) in found
+    scores = [r["score"] for r in result["results"]]
+    assert scores == sorted(scores, reverse=True)
+    # A limit still holds, and a scope leaves out pages from other sections.
+    assert len((await search_documentation(query="QPushButton::clicked", limit=1))["results"]) == 1
+    assert search(member_settings.index_db_path, "QPushButton::clicked", scope="other/") == []
+
+
+@pytest.mark.asyncio
+async def test_member_fragments_come_from_the_index(member_settings: Settings) -> None:
+    """Fragments are looked up in the index, without reading the pages."""
+    (member_settings.qt_doc_base / "qwidget.html").unlink()
+    assert (await _fragments("QWidget::setGeometry"))["qwidget.md"] == "#geometry-prop"
+
+
+def test_member_list_links_to_other_files_are_ignored(tmp_path: Path) -> None:
+    """A member list linking a non-HTML file is still indexed in full."""
+    root = tmp_path / "docs"
+    _write(root, "qfoo.html", _qt_page(
+        "QFoo Class Reference", '<h3 class="fn"><a name="bar"></a>void QFoo::bar ()</h3>',
+    ))
+    _write(root, "qsubfoo.html", _qt_page("QSubFoo Class Reference", "<p>A QFoo.</p>"))
+    _write(root, "qsubfoo-members.html", _qt_page(
+        "List of All Members for QSubFoo",
+        '<ul><li><a href="qfoo.html#bar">bar</a>()</li>'
+        '<li><a href="qsubfoo.cpp#line">source</a></li>'
+        '<li><a href="qfoo.html?view=1#bar">query</a></li></ul>',
+    ))
+    db = tmp_path / "fts.sqlite"
+    assert build_index(db, root)["errors"] == 0
+    assert [(r.path, r.fragment) for r in search(db, "QSubFoo::bar")][:2] == [
+        ("qsubfoo.md", None), ("qfoo.md", "#bar"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_symbol_query_finds_the_page_documenting_it(tmp_path: Path) -> None:
+    """A global function or macro is found on the page with its anchor."""
+    root = tmp_path / "docs"
+    _write(root, "qobject.html", _qt_page(
+        "QObject Class Reference",
+        '<h3 class="fn"><a name="qobject_cast"></a>T qobject_cast ( QObject * object )</h3>'
+        '<p>Casts an object.</p><h3 class="fn"><a name="Q_OBJECT"></a>Q_OBJECT</h3>'
+        "<p>Declares a QObject.</p>",
+    ))
+    _write(root, "metaobjects.html", _qt_page(
+        "The Meta-Object System",
+        "<p>Q_OBJECT enables qobject_cast. Use qobject_cast, not dynamic casts; "
+        "every Q_OBJECT class supports qobject_cast and Q_OBJECT signals.</p>",
+    ))
+    _write(root, "qdebug.html", _qt_page("QDebug Class Reference", "<p>Debug stream.</p>"))
+    _write(root, "qtlogging.html", _qt_page(
+        "Qt Logging Types",
+        '<h3 class="fn"><a name="qDebug"></a>qDebug ( const char * message )</h3>'
+        "<p>Calls the message handler with qDebug output.</p>",
+    ))
+    # A member name that is an anchor on many pages is not a symbol.
+    for name in ("QBuffer", "QFile", "QImage", "QSize"):
+        _write(root, f"{name.lower()}.html", _qt_page(
+            f"{name} Class Reference",
+            f'<h3 class="fn"><a name="size"></a>int {name}::size ()</h3><p>The size.</p>',
+        ))
+    settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
+    ensure_dirs(settings)
+    build_index(settings.index_db_path, root)
+    configure_from_settings(settings)
+
+    async def found(query: str) -> list[tuple[str, str | None]]:
+        result = await search_documentation(query=query)
+        return [(r["path"], r.get("fragment")) for r in result["results"]]
+
+    assert (await found("qobject_cast"))[0] == ("qobject.md", "#qobject_cast")
+    assert (await found("qobject_cast()"))[0] == ("qobject.md", "#qobject_cast")
+    assert (await found("Q_OBJECT"))[0] == ("qobject.md", "#Q_OBJECT")
+    # The class named after the query keeps first place.
+    assert (await found("qDebug"))[:2] == [("qdebug.md", None), ("qtlogging.md", "#qDebug")]
+    assert {fragment for _path, fragment in await found("size")} == {None}
+
+
+@pytest.mark.asyncio
+async def test_class_and_member_words_carry_the_member_fragment(
+    member_settings: Settings,
+) -> None:
+    """'Class member' and 'member Class' queries are treated like 'Class::member'."""
+    assert (await _fragments("QWidget setGeometry"))["qwidget.md"] == "#geometry-prop"
+    assert (await _fragments("update() QWidget"))["qwidget.md"] == "#update"
+    inherited = await _fragments("QTcpSocket readyRead")
+    assert inherited["qtcpsocket.md"] is None
+    assert inherited["qiodevice.md"] == "#readyRead"
+
+
+def test_class_and_member_query_finds_class_page(member_settings: Settings) -> None:
+    """'Class member' and 'member Class' find the class reference page first."""
+    db = member_settings.index_db_path
+    assert _paths(db, "QTcpSocket readyRead")[0] == "qtcpsocket.md"
+    assert _paths(db, "readyRead QTcpSocket")[0] == "qtcpsocket.md"
+
+
+def _member_query(db: Path, query: str) -> tuple[str, str] | None:
+    """Return the (class, member) search reads from a query."""
+    with closing(search_module._open_read_only(db)) as con:
+        return search_module._member_query(con, query)[0]
+
+
+def test_member_query_needs_the_member_documented(member_settings: Settings) -> None:
+    """A two-word query names a member only if the index documents it for the class."""
+    db = member_settings.index_db_path
+    # A heading on the class page, or an entry on its member list.
+    assert _member_query(db, "update QWidget") == ("QWidget", "update")
+    assert _member_query(db, "QWidget setGeometry") == ("QWidget", "setGeometry")
+    assert _member_query(db, "QTcpSocket readyRead") == ("QTcpSocket", "readyRead")
+    # Not an anchor or member-list link, or no page named after the class word.
+    assert _member_query(db, "QWidget move") is None
+    assert _member_query(db, "QTcpSocket socket") is None
+    assert _member_query(db, "QSocket readyRead") is None
+    # A qualified query is taken as written.
+    assert _member_query(db, "QWidget::move") == ("QWidget", "move")
+
+
+@pytest.mark.asyncio
+async def test_plain_query_results_have_no_fragment(member_settings: Settings) -> None:
+    """Unqualified queries return no fragments."""
+    assert set((await _fragments("QWidget")).values()) == {None}
+    assert set((await _fragments("socket readyRead")).values()) == {None}
+    # The class and member shape alone is not enough.
+    assert set((await _fragments("QWidget move")).values()) == {None}
+
+
+@pytest.mark.asyncio
+async def test_missing_member_fragment_reads_the_members_section(
+    member_settings: Settings,
+) -> None:
+    """A member fragment documented under another anchor reads that section."""
+    result = await read_documentation(
+        path="qwidget.md", fragment="#setGeometry", section_only=True
+    )
+    assert result["fragment"] == "#geometry-prop"
+    assert "geometry : QRect" in result["markdown"]
+    assert "Repaints" not in result["markdown"]
+    # A fragment that is on the page is read as given.
+    assert "fragment" not in await read_documentation(
+        path="qwidget.md", fragment="#update", section_only=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_fragment_names_the_page_documenting_it(member_settings: Settings) -> None:
+    """An inherited member's fragment points to the page documenting it."""
+    with pytest.raises(ToolError, match=r"qabstractbutton\.md#clicked"):
+        await read_documentation(path="qpushbutton.md", fragment="#clicked", section_only=True)
+    with pytest.raises(ToolError, match="FragmentNotFound.*Class::member"):
+        await read_documentation(path="qwidget.md", fragment="#nosuch", section_only=True)
+    # Without section_only the fragment does not matter.
+    whole = await read_documentation(path="qwidget.md", fragment="#nosuch")
+    assert "geometry : QRect" in whole["markdown"]
+
+
+# --- Filling with any-term results ----------------------------------------
+
+
+def test_any_term_results_fill_a_short_all_terms_list(tmp_path: Path) -> None:
+    """Pages with some of the words follow the few pages with all of them."""
+    root = tmp_path / "docs"
+    _write(root, "functions.html", _qt_page(
+        "All Functions", "<p>deprecated QRegExp::exactMatch, replacement() and more.</p>",
+    ))
+    _write(root, "qregexp.html", _qt_page(
+        "QRegExp Class Reference", "<p>QRegExp is deprecated in Qt 6. QRegExp matches.</p>",
+    ))
+    _write(root, "porting.html", _qt_page(
+        "Changes to Qt Core", "<p>QRegularExpression is the replacement for QRegExp.</p>",
+    ))
+    _write(root, "unrelated.html", _qt_page("Unrelated", "<p>Nothing to see.</p>"))
+    db = tmp_path / "fts.sqlite"
+    build_index(db, root)
+
+    results = search(db, "deprecated QRegExp replacement", limit=10)
+    assert results[0].path == "functions.md"
+    assert {r.path for r in results[1:]} == {"qregexp.md", "porting.md"}
+    scores = [r.score for r in results]
+    assert scores == sorted(scores, reverse=True)
+    # The pages with all the words fill the limit alone when they can.
+    assert [r.path for r in search(db, "deprecated QRegExp replacement", limit=1)] == [
+        "functions.md"
+    ]
+    # An explicit FTS5 query is not widened.
+    assert [r.path for r in search(db, "deprecated AND QRegExp AND replacement")] == [
+        "functions.md"
+    ]
+
+
+# --- Missing pages -------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_missing_page_names_pages_with_its_file_name(qt_settings: Settings) -> None:
+    """A guessed path in the wrong directory points to the indexed page."""
+    configure_from_settings(qt_settings)
+    with pytest.raises(ToolError) as missing:
+        await read_documentation(path="QNetworkAccessManager.md")
+    message = str(missing.value)
+    assert (
+        "No page at QNetworkAccessManager.md; pages with that file name: "
+        "qtnetwork/qnetworkaccessmanager.md." in message
+    )
+    assert str(qt_settings.qt_doc_base) not in message
+    with pytest.raises(ToolError) as unknown:
+        await read_documentation(path="widgets/nosuch_page.md")
+    assert "file name" not in str(unknown.value)
+    assert "search_documentation" in str(unknown.value)

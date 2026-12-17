@@ -157,7 +157,9 @@ Create a `.env` file in the repo root. The helper script writes sensible default
 | --- | --- | --- |
 | `QT_DOC_BASE` | _required_ | Absolute path to one Qt 4.8, Qt 5, or Qt 6 HTML documentation root. The server detects the active docset. |
 | `QT_DOC_STATE_DIR` | `$QT_DOC_BASE/.index` | Optional writable directory for the FTS index and Markdown cache. Use this when the documentation root is read-only. |
-| `PREINDEX_DOCS` | `true` | Build search index automatically at startup if not present. |
+| `PREINDEX_DOCS` | `true` | Build search index automatically at startup if not present. A large docset can take minutes, longer than some MCP clients wait to connect: for those, set `false` and run `qt-doc-build-index` beforehand. |
+| `QT_DOC_NAME` | detected Qt release | Name of the documentation set shown in the server instructions and tool descriptions, e.g. `Qt4 ABC Custom`. Use it to tell several server instances apart. |
+| `QT_DOC_DESCRIPTION` | _(none)_ | Optional extra text appended to the server instructions and tool descriptions, e.g. what the docset covers. |
 | `PRECONVERT_MD` | `false` | Warm the Markdown cache automatically at MCP startup. |
 | `SERVER_HOST` | `127.0.0.1` | Bind address for the FastMCP server (`0.0.0.0` for containers). |
 | `SERVER_PORT` | `8000` | TCP port for streamable HTTP transport. |
@@ -333,7 +335,7 @@ The server provides **2 MCP tools** for working with the active local Qt documen
    - Fragment extraction (`#details`, `#public-functions`)
    - Pagination with `start_index` and `max_length`
    - Section-only mode for targeted content
-   - Returns Markdown with normalized links and GFDL attribution
+   - Returns Markdown with normalized links and GFDL attribution; `include_links` also lists the links with root-relative paths
 
 2. **`search_documentation`** - Full-text search across the active Qt documentation set
    - SQLite FTS5 with BM25 relevance ranking
