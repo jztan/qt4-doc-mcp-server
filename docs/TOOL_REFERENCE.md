@@ -57,7 +57,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 
 ```json
 {
-  "method": "tools/run",
+  "method": "tools/call",
   "params": {
     "name": "read_documentation",
     "arguments": {
@@ -105,7 +105,8 @@ Read and convert specific Qt documentation pages to Markdown format.
 - Default max length is 20,000 characters to prevent LLM token limit issues
 - Use `start_index` to retrieve additional pages
 - Check `content_info.truncated` to know if more content is available
-- Next page: set `start_index` to `content_info.returned_length`
+- Next page: set `start_index` to `start_index + returned_length` from
+  `content_info`
 
 **Fragment Extraction:**
 - Fragment IDs correspond to HTML anchor tags (e.g., `#public-functions`)
@@ -162,7 +163,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 
 ```json
 {
-  "method": "tools/run",
+  "method": "tools/call",
   "params": {
     "name": "search_documentation",
     "arguments": {
