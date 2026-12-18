@@ -40,6 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   description names them (all of them when there are ten or fewer, otherwise
   their count and the largest few). A trailing `/` always names a directory,
   so a folder called `all` is `all/`
+- `QT_DOC_SECTIONS` setting: semicolon-separated `section=description`
+  entries saying what each section covers, shown after the section's name in
+  the search tool description, so a model can tell which section to scope a
+  question to (e.g. `qtwidgets=C++ widget classes;qtquickcontrols=QML
+  controls` for Qt 6, whose widgets and QML controls cover the same
+  ground). Sections the index does not have are ignored with a warning
 - `QT_DOC_EXCLUDE` setting: comma-separated root-relative directories that
   the search index build and Markdown warmup skip without walking them (e.g.
   `qtquick3d,qtwebengine` for Qt 6 modules a project does not use), matched

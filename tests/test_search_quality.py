@@ -874,8 +874,9 @@ def test_settings_warnings_leave_logging_unconfigured() -> None:
 
     code = (
         "import logging\n"
-        "from qt4_doc_mcp_server.config import parse_exclude_dirs\n"
+        "from qt4_doc_mcp_server.config import parse_exclude_dirs, parse_section_descriptions\n"
         "parse_exclude_dirs('../other')\n"
+        "parse_section_descriptions('no description')\n"
         "assert not logging.getLogger().handlers, logging.getLogger().handlers\n"
     )
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

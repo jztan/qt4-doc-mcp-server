@@ -43,6 +43,9 @@ class Settings:
     # Root-relative directories left out of the search index and Markdown
     # warmup (QT_DOC_EXCLUDE, comma-separated).
     exclude_dirs: tuple[str, ...] = ()
+    # What each section covers, as (section, description) pairs, shown beside
+    # the section names in the search tool description (QT_DOC_SECTIONS).
+    section_descriptions: tuple[tuple[str, str], ...] = ()
 
     @property
     def index_db_path(self) -> Path:
@@ -81,7 +84,34 @@ def load_settings() -> Settings:
     s.docset_name = (os.getenv("QT_DOC_NAME") or "").strip() or None
     s.docset_description = (os.getenv("QT_DOC_DESCRIPTION") or "").strip() or None
     s.exclude_dirs = parse_exclude_dirs(os.getenv("QT_DOC_EXCLUDE", ""))
+    s.section_descriptions = parse_section_descriptions(os.getenv("QT_DOC_SECTIONS", ""))
     return s
+
+
+def parse_section_descriptions(value: str) -> tuple[tuple[str, str], ...]:
+    """Parse 'section=description' entries separated by semicolons.
+
+    A section is a top-level folder of the documentation or 'root' for pages
+    at its root, as search results name it: 'qtwidgets=C++ widget
+    classes;qtquickcontrols=QML controls'.  Names are trimmed, without
+    surrounding slashes; entries without a name or description are dropped
+    with a warning, and a section described again keeps its last description.
+    """
+    entries: dict[str, str] = {}
+    for part in value.split(";"):
+        if not part.strip():
+            continue
+        name, sep, description = part.partition("=")
+        name = name.strip().replace("\\", "/").strip("/")
+        description = description.strip()
+        if not sep or not name or not description:
+            logger.warning(
+                "QT_DOC_SECTIONS entry %r is not 'section=description'; ignoring it",
+                part.strip(),
+            )
+            continue
+        entries[name] = description
+    return tuple(entries.items())
 
 
 def parse_exclude_dirs(value: str) -> tuple[str, ...]:

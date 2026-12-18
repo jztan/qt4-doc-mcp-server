@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import re
 import sqlite3
 from pathlib import PurePosixPath
@@ -33,6 +34,10 @@ from .search import (
     SearchUnavailable,
     IndexError as SearchIndexError,
 )
+
+# A named logger, not the root's: a warning at startup must not configure
+# logging before main sets MCP_LOG_LEVEL.
+logger = logging.getLogger(__name__)
 
 
 # Sections are listed by name in the search tool description up to this count;
@@ -68,7 +73,7 @@ def tool_descriptions(settings: Settings) -> dict[str, str]:
         sections = index_sections(index_db_path(settings))
     except ValueError:
         sections = {}
-    scope_note = _scope_note(sections)
+    scope_note = _scope_note(sections, dict(settings.section_descriptions))
 
     return {
         "read_documentation": (
@@ -106,6 +111,7 @@ def server_instructions(settings: Settings) -> str:
 def describe_docset(settings: Settings) -> None:
     """Name the documentation set in the server instructions and tool descriptions."""
     set_instructions(server_instructions(settings))
+    _warn_unknown_sections(settings)
     functions = {
         "read_documentation": read_documentation,
         "search_documentation": search_documentation,
@@ -115,30 +121,70 @@ def describe_docset(settings: Settings) -> None:
         mcp.add_tool(functions[name], description=description)
 
 
-def _scope_note(sections: dict[str, int]) -> str:
+def _scope_note(sections: dict[str, int], descriptions: dict[str, str] | None = None) -> str:
     """Describe an index's sections for the search tool description.
 
     A few sections are listed by name.  A large set (such as one module folder
     per Qt module) is summarized by its count and largest sections, so the
-    description stays short.
+    description stays short.  A section the user described (QT_DOC_SECTIONS,
+    matched regardless of case) has its description after its name, and is
+    named even in a large set.
     """
     if len(sections) <= 1:
         return ""
+    described = _described_sections(sections, descriptions or {})
+
+    def label(name: str) -> str:
+        return f"{name} ({described[name]})" if name in described else name
+
     if len(sections) <= MAX_LISTED_SECTIONS:
         return (
             "\n\nThis documentation set has sections: "
-            + ", ".join(sorted(sections))
+            + ", ".join(label(name) for name in sorted(sections))
             + ". Pass one as scope to search only that section; each result's "
             "'section' field names its section."
         )
     largest = sorted(sections, key=lambda s: (-sections[s], s))[:SECTION_EXAMPLES]
+    named = sorted(described) + [name for name in largest if name not in described]
     return (
         f"\n\nThis documentation set has {len(sections)} sections (top-level "
         "folders), for example: "
-        + ", ".join(largest)
+        + ", ".join(label(name) for name in named)
         + ". Pass a section name as scope to search only that section; each "
         "result's 'section' field names its section."
     )
+
+
+def _described_sections(sections: dict[str, int], descriptions: dict[str, str]) -> dict[str, str]:
+    """Return {section: description} for the described sections of an index,
+    spelled as the index spells them."""
+    by_folded = {name.casefold(): name for name in sections}
+    return {
+        by_folded[name.casefold()]: text
+        for name, text in descriptions.items()
+        if name.casefold() in by_folded
+    }
+
+
+def _warn_unknown_sections(settings: Settings) -> None:
+    """Warn about QT_DOC_SECTIONS entries naming no section of a current index."""
+    if not settings.section_descriptions:
+        return
+    try:
+        sections = index_sections(index_db_path(settings))
+    except ValueError:
+        return
+    if not sections:
+        return
+    folded = {name.casefold() for name in sections}
+    for name, _ in settings.section_descriptions:
+        if name.casefold() not in folded:
+            logger.warning(
+                "QT_DOC_SECTIONS names %r, which is not a section of the index "
+                "(sections: %s); ignoring it",
+                name,
+                ", ".join(sorted(sections)),
+            )
 
 
 def _docstring_body(fn: object) -> str:

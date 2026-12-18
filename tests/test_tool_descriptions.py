@@ -118,3 +118,56 @@ def test_scope_note_summarizes_many_sections() -> None:
     largest = sorted(sections, key=sections.get, reverse=True)[:SECTION_EXAMPLES]
     assert ", ".join(largest) in note
     assert "qtmodule01" not in note
+
+
+def test_section_descriptions_from_env(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """QT_DOC_SECTIONS is read as 'section=description' entries; malformed ones warn."""
+    monkeypatch.setenv(
+        "QT_DOC_SECTIONS",
+        " root = Overviews (all modules) ; /qtquickcontrols/=QML controls, by type;bad;=x;",
+    )
+    settings = load_settings()
+    assert settings.section_descriptions == (
+        ("root", "Overviews (all modules)"),
+        ("qtquickcontrols", "QML controls, by type"),
+    )
+    assert "'bad'" in caplog.text and "'=x'" in caplog.text
+
+
+def test_scope_note_describes_sections() -> None:
+    """A described section has its description after its name, matched regardless of case."""
+    note = _scope_note(
+        {"QtQuickControls": 5, ROOT_SECTION: 9},
+        {"qtquickcontrols": "QML controls", "root": "Overviews", "gone": "x"},
+    )
+    assert "sections: QtQuickControls (QML controls), root (Overviews)." in note
+    assert "gone" not in note
+
+
+def test_scope_note_names_described_sections_of_a_large_set() -> None:
+    """In a large set, described sections are named besides the largest few."""
+    sections = {f"qtmodule{i:02d}": i for i in range(1, MAX_LISTED_SECTIONS + 11)}
+    note = _scope_note(sections, {"qtmodule01": "The smallest module"})
+    assert "qtmodule01 (The smallest module), " in note
+    largest = sorted(sections, key=sections.get, reverse=True)[:SECTION_EXAMPLES]
+    assert ", ".join(largest) in note
+
+
+@pytest.mark.asyncio
+async def test_tool_description_describes_sections(
+    qt_settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    """QT_DOC_SECTIONS reaches the search tool description; unknown names warn."""
+    qt_settings.section_descriptions = (
+        ("root", "Core classes"),
+        ("QtNetwork", "Networking classes"),
+        ("qtsql", "Database classes"),
+    )
+    descriptions = await _listed_descriptions(qt_settings)
+    assert (
+        "sections: qtnetwork (Networking classes), root (Core classes)."
+        in descriptions["search_documentation"]
+    )
+    assert "'qtsql'" in caplog.text and "Database" not in descriptions["search_documentation"]
