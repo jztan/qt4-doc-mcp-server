@@ -55,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild the index, and warmup runs again
 
 ### Changed
+- A search result with a fragment previews that member in `context`: the
+  start of its section, as `section_only` reads it, instead of the page's
+  best-matching passage, which was often another member. Only the HTML
+  around the anchor is parsed, a few milliseconds per result, and the
+  previews of a search are made in worker threads
 - Qt 4's All Functions index (`functions.html`) ranks below class references,
   as member lists do: it names every class's functions
 - The license notice is returned only in `read_documentation`'s

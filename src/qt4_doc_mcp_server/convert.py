@@ -19,7 +19,15 @@ from .fetcher import canonicalize_path, html_to_markdown_path
 def extract_main(html: str):
     """Return (soup, main_element, title)."""
     soup = BeautifulSoup(html, "lxml")
+    main, title = _parse_main(soup)
+    return soup, main, title
 
+
+def _parse_main(soup: BeautifulSoup) -> tuple[Tag, str]:
+    """Remove a page's navigation and chrome; return (main element, title).
+
+    The soup is changed in place.
+    """
     # Strip common chrome.  Qt 5/6 place the actual page body inside
     # div.header#qtdocheader, so only remove header elements that do not
     # contain a main-content block.
@@ -47,7 +55,7 @@ def extract_main(html: str):
     # Title
     title_el = soup.find("h1") or soup.find("title")
     title = title_el.get_text(strip=True) if title_el else ""
-    return soup, main, title
+    return main, title
 
 
 def normalize_links(root, document_path: str) -> List[dict]:
@@ -185,7 +193,10 @@ def _section_nodes(start: Tag, level: int) -> list[PageElement]:
     """Return a section's start and the siblings before the next section of its level or above.
 
     An element that begins with such a heading starts one too (Qt 4's
-    ``<div class="func"><h2>Member Function Documentation</h2>``).
+    ``<div class="func"><h2>Member Function Documentation</h2>``).  In a
+    whole page the section ends with its own enclosing element first; in
+    part of one (a search result's preview), that element's start may be
+    cut off and the next one become a sibling.
     """
     nodes = [start]
     for sib in start.find_next_siblings():
@@ -274,6 +285,66 @@ def _heading_section(target: Tag, frag: str) -> list[PageElement]:
             else:
                 sib = sib.find_next_sibling()
     return nodes
+
+
+# How much HTML after (and before) a fragment's anchor fragment_preview
+# reads, and the length of the preview it returns.
+PREVIEW_HTML_CHARS = 8192
+PREVIEW_LEAD_CHARS = 512
+_OPENING_TAG_RE = re.compile(r"<[A-Za-z]")
+PREVIEW_CHARS = 200
+
+
+def fragment_preview(html: str, fragment: str, terms: List[str]) -> str | None:
+    """Return the start of the section a fragment names, or None.
+
+    This is a search result's preview of the member it names: a page's own
+    search snippet is the part of the page with the most query words, often
+    another member.  Only the HTML around the anchor is parsed, so a
+    preview of a large class page takes milliseconds; it is parsed as the
+    page would be (no footer).  Whole words matching terms are marked
+    <b>...</b>, as in search snippets, and a cut preview ends in '…'.
+    """
+    name = re.escape(fragment.lstrip("#"))
+    # In the body only, and only a whole id or name attribute: the head's
+    # '<meta name="description">' is no anchor '#description', nor is a
+    # 'data-name' attribute.
+    body = re.search(r"<body\b", html, re.IGNORECASE)
+    found = re.compile(rf"""<[^<>]*\s(?:id|name)\s*=\s*["']{name}["']""").search(
+        html, body.start() if body else 0
+    )
+    if found is None:
+        return None
+    # The piece starts a little before the anchor, so the heading an anchor
+    # sits in (Qt's <h3><a name=...>) is whole, and at an opening tag, as
+    # lxml reads input that begins with an end tag ("</h3>...") as an empty
+    # document.  Slicing the member's section, as section_only reads it,
+    # drops what comes before it and stops the preview before the next
+    # member.
+    lead = max(0, found.start() - PREVIEW_LEAD_CHARS)
+    # The anchor's own tag opens at found.start() ('<h3 id=...'), when
+    # nothing opens in the lead (a long comment before a Qt 6 heading).
+    opening = _OPENING_TAG_RE.search(html, lead, found.start() + 2)
+    start = opening.start() if opening else found.start()
+    piece = BeautifulSoup(html[start:found.start() + PREVIEW_HTML_CHARS], "lxml")
+    # Chrome goes as from a whole page (a footer after the last member); the
+    # piece has no title to read.
+    root, _title = _parse_main(piece)
+    root = slice_fragment(piece, root, fragment, True)
+    if root is None:
+        return None
+    text = " ".join(root.get_text(" ", strip=True).split())
+    if not text:
+        return None
+    if len(text) > PREVIEW_CHARS:
+        text = text[:PREVIEW_CHARS].rsplit(" ", 1)[0] + "…"
+    words = sorted({t for t in terms if t}, key=len, reverse=True)
+    if words:
+        pattern = re.compile(
+            r"(?<!\w)(" + "|".join(re.escape(w) for w in words) + r")(?!\w)", re.IGNORECASE
+        )
+        text = pattern.sub(r"<b>\1</b>", text)
+    return text
 
 
 def to_markdown(root) -> str:

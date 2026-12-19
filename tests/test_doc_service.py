@@ -510,6 +510,82 @@ def test_read_documentation_reports_a_missing_fragment(overload_settings: Settin
     assert "Qt 4 first connect" in whole["markdown"]
 
 
+def test_fragment_preview_is_the_member_section() -> None:
+    """A fragment's preview is its member's section, with whole-word query
+    terms marked; it stops before the next member and is cut with '…'."""
+    from qt4_doc_mcp_server.convert import PREVIEW_CHARS, fragment_preview
+
+    qt = (
+        "<html><body><div class=\"mainContent\"><h3 class=\"fn\"><a name=\"size-prop\"></a>"
+        "size : QSize</h3><p>This property holds the size; resize() changes it.</p>"
+        "<h3 class=\"fn\"><a name=\"pos-prop\"></a>pos : QPoint</h3>"
+        "<p>" + "This property holds the position. " * 10 + "</p></div></body></html>"
+    )
+    assert fragment_preview(qt, "size-prop", ["size", "ize"]) == (
+        "<b>size</b> : QSize This property holds the <b>size</b>; resize() changes it."
+    )
+    long = fragment_preview(qt, "#pos-prop", [])
+    assert long.startswith("pos : QPoint This property holds the position.")
+    assert long.endswith("…") and len(long) <= PREVIEW_CHARS + 1
+    assert fragment_preview(qt, "#missing", []) is None
+
+
+def test_fragment_preview_after_a_long_comment() -> None:
+    """An anchor with nothing opening in the part of the page read before it
+    (a Qt 6 enum after a long "<!-- $$$... -->" comment) still previews."""
+    from qt4_doc_mcp_server.convert import PREVIEW_LEAD_CHARS, fragment_preview
+
+    page = (
+        '<html><body><div class="content mainContent"><!-- $$$Kind'
+        + "$$$Value" * PREVIEW_LEAD_CHARS
+        + ' -->\n<h3 class="fn" id="Kind-enum">enum QFoo::Kind</h3><p>Kinds of foo.</p>'
+        "</div></body></html>"
+    )
+    assert fragment_preview(page, "Kind-enum", []) == "enum QFoo::Kind Kinds of foo."
+
+
+def test_fragment_preview_skips_head_meta_names() -> None:
+    """An anchor named like a head meta tag ('#description') previews the
+    member, not the head; a data-name attribute is no anchor either."""
+    from qt4_doc_mcp_server.convert import PREVIEW_HTML_CHARS, fragment_preview
+
+    # More than a preview's worth of page between the head and the member.
+    page = (
+        '<html><head><meta name="description" content="The QFoo class.">'
+        '</head><body><div class="content mainContent">'
+        '<p data-name="description">Elsewhere.</p>'
+        + "<p>Details of QFoo.</p>" * (PREVIEW_HTML_CHARS // 10)
+        + '<h3 class="fn" id="description">QString QFoo::description() const</h3>'
+        "<p>Returns the description.</p></div></body></html>"
+    )
+    assert fragment_preview(page, "description", []) == (
+        "QString QFoo::description() const Returns the description."
+    )
+
+
+def test_fragment_preview_of_a_cut_page() -> None:
+    """The preview reads only part of a page: the last member's preview has no
+    footer, and a part that would start at an end tag still parses."""
+    from qt4_doc_mcp_server.convert import PREVIEW_LEAD_CHARS, fragment_preview
+
+    heading = '<h3 class="fn"><a name="size-prop"></a>size : QSize</h3><p>The size.</p>'
+    footer = '<div class="ft"><span>Copyright 2015 The Qt Company Ltd.</span></div>'
+    last = fragment_preview(
+        '<html><body><div class="mainContent">' + heading + "</div>" + footer + "</body></html>",
+        "size-prop", [],
+    )
+    assert last == "size : QSize The size."
+
+    before = "<html><body><div class=\"mainContent\"><p>Intro.</p><h3>Earlier</h3>"
+    filler = "<p>" + "y" * 900 + "</p>"
+    page = before + filler + heading + "</div></body></html>"
+    # The part would start exactly at "</p>": lxml reads such input as empty.
+    lead = page.index('<a name="size-prop"') - PREVIEW_LEAD_CHARS
+    page = page[:lead] + "</p>" + page[lead + 4:]
+    assert page[lead:].startswith("</p>")
+    assert fragment_preview(page, "size-prop", []) == "size : QSize The size."
+
+
 QT4_QML_PAGE = """<html><head><title>Qt 4.8: QML TextInput Element</title></head><body>
 <div class="content mainContent"><h1 class="title">QML TextInput Element</h1>
 <p>Displays an editable line of text.</p>
@@ -569,6 +645,24 @@ def test_qt_section_stops_at_a_block_opening_with_a_heading() -> None:
     section = _qt_section(page, "public-functions")
     assert "bar" in section
     assert "Detailed Description" not in section and "Bars." not in section
+
+
+def test_qt_preview_stops_at_the_next_block() -> None:
+    """The last member of a block, previewed from part of the page that has
+    lost the block's start, stops before the next block's heading."""
+    from qt4_doc_mcp_server.convert import fragment_preview
+
+    page = (
+        "<html><body><div class=\"content mainContent\"><div class=\"types\">"
+        "<h2>Member Type Documentation</h2>" + "<p>" + "z" * 900 + "</p>"
+        '<h3 class="fn"><a name="Edge-enum"></a>enum QTextLine::Edge</h3>'
+        "<table class=\"valuelist\"><tr><td>QTextLine::Leading</td><td>0</td></tr></table>"
+        '</div><div class="func"><h2>Member Function Documentation</h2>'
+        '<h3 class="fn"><a name="ascent"></a>qreal QTextLine::ascent () const</h3>'
+        "<p>Returns the ascent.</p></div></div></body></html>"
+    )
+    preview = fragment_preview(page, "Edge-enum", [])
+    assert preview == "enum QTextLine::Edge QTextLine::Leading 0"
 
 
 QT_ATTRIBUTION = "Content © The Qt Company Ltd. and contributors — GNU Free Documentation License 1.3"

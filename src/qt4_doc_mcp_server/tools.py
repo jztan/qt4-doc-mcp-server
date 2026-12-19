@@ -15,7 +15,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from .server import mcp, set_instructions
 from .cache import LRUCache, CachedDoc
 from .config import Settings, docset_label, index_db_path, load_settings
-from .convert import links_in_markdown
+from .convert import fragment_preview, links_in_markdown
 from .doc_service import get_markdown_for_path
 from .errors import (
     DocumentationError,
@@ -24,7 +24,7 @@ from .errors import (
     NotFoundError,
     TimeoutDocumentationError,
 )
-from .fetcher import canonicalize_path
+from .fetcher import canonicalize_path, load_html, path_to_local_path
 from .search import (
     index_is_current,
     index_sections,
@@ -395,6 +395,25 @@ def _locate_fragment(
     return found_fragment
 
 
+def _fragment_preview(settings: Settings, path: str, fragment: str, query: str) -> str | None:
+    """Preview the member a result's fragment names (see fragment_preview).
+
+    None, keeping the page's search snippet, if the page or its anchor
+    cannot be read, or the preview fails: one result's preview never fails
+    the search.
+    """
+    try:
+        html = load_html(path_to_local_path(path, settings.qt_doc_base))
+        return fragment_preview(html, fragment, re.findall(r"\w+", query))
+    except DocumentationError:
+        return None
+    except Exception:
+        logger.warning(
+            "No preview of %s%s", path, fragment, exc_info=True
+        )
+        return None
+
+
 def _resolve_scope(scope: str, sections: dict[str, int]) -> str:
     """Validate a scope argument and return its canonical section spelling.
 
@@ -449,7 +468,8 @@ async def search_documentation(
     Returns:
         Dictionary with results array containing title, path, section,
         page_type, score, context snippet and, for a 'Class::member' or
-        'Class member' or symbol query, the fragment on the page documenting it
+        'Class member' or symbol query, the fragment on the page documenting
+        it; such a result's context is the start of that member's section
     """
     settings = _get_settings()
 
@@ -473,6 +493,17 @@ async def search_documentation(
             scope=scope,
         )
 
+        # Each preview reads and parses its page: in worker threads, all at
+        # once, so the event loop is never blocked (a failed preview is None).
+        previewed = [r for r in results if r.fragment]
+        previews = dict(zip(
+            (id(r) for r in previewed),
+            await asyncio.gather(*(
+                asyncio.to_thread(_fragment_preview, settings, r.path, r.fragment, query)
+                for r in previewed
+            )),
+        ))
+
         items = []
         for r in results:
             item = {
@@ -485,6 +516,9 @@ async def search_documentation(
             }
             if r.fragment:
                 item["fragment"] = r.fragment
+                preview = previews.get(id(r))
+                if preview:
+                    item["context"] = preview
             items.append(item)
 
         return {

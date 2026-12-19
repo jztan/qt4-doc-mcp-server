@@ -616,6 +616,49 @@ async def test_inherited_member_page_follows_the_class_page(member_settings: Set
 
 
 @pytest.mark.asyncio
+async def test_failed_preview_keeps_the_result(
+    member_settings: Settings, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A preview that fails loses only that preview, not the search."""
+    import qt4_doc_mcp_server.tools as tools_module
+
+    def broken(*_args: object) -> str:
+        raise AttributeError("'NoneType' object has no attribute 'find'")
+
+    monkeypatch.setattr(tools_module, "fragment_preview", broken)
+    result = await search_documentation(query="QWidget::update")
+    first = result["results"][0]
+    assert (first["path"], first.get("fragment")) == ("qwidget.md", "#update")
+    assert first["context"]
+
+
+@pytest.mark.asyncio
+async def test_previews_run_off_the_event_loop(
+    member_settings: Settings, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Previews read and parse pages in worker threads, not the loop's."""
+    import threading
+
+    import qt4_doc_mcp_server.tools as tools_module
+
+    preview = tools_module.fragment_preview
+    threads: list[int] = []
+
+    def recording(*args: object) -> str | None:
+        threads.append(threading.get_ident())
+        return preview(*args)
+
+    monkeypatch.setattr(tools_module, "fragment_preview", recording)
+    result = await search_documentation(query="QPushButton::clicked")
+    assert threads and threading.get_ident() not in threads
+    # Each result keeps its own preview.
+    by_path = {r["path"]: r for r in result["results"]}
+    assert by_path["qabstractbutton.md"]["context"].startswith(
+        "void QAbstractButton::<b>clicked</b>"
+    )
+
+
+@pytest.mark.asyncio
 async def test_member_fragments_come_from_the_index(member_settings: Settings) -> None:
     """Fragments are looked up in the index, without reading the pages."""
     (member_settings.qt_doc_base / "qwidget.html").unlink()
