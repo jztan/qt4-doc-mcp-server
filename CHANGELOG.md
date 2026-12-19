@@ -63,6 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the results, so sorting by it keeps this order
 
 ### Fixed
+- `read_documentation` with `section_only` reads a QML property, signal or
+  method (`qml-textinput.md#text-prop`) as its own item: QML members have no
+  heading, and the read returned the next heading's section instead, or
+  nothing (in Qt 4.8, 806 of 837 QML anchors; in Qt 6.10, 3,415 of 7,804)
+- A `section_only` read of a heading followed by a block that opens with a
+  heading of its level stops there: Qt's `#public-functions` summary ran on
+  through the detailed description and every member's documentation
 - `read_documentation` with `section_only` no longer returns the whole page
   when the fragment is not on it. A member documented there under another
   anchor is returned from that section (`#geometry` in Qt 6 and

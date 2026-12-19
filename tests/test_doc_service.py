@@ -487,6 +487,67 @@ def test_read_documentation_reports_a_missing_fragment(overload_settings: Settin
     assert "Qt 4 first connect" in whole["markdown"]
 
 
+QT4_QML_PAGE = """<html><head><title>Qt 4.8: QML TextInput Element</title></head><body>
+<div class="content mainContent"><h1 class="title">QML TextInput Element</h1>
+<p>Displays an editable line of text.</p>
+<h2>Property Documentation</h2>
+<!-- $$$acceptableInput -->
+<div class="qmlitem"><div class="qmlproto"><table class="qmlname"><tr valign="top" class="odd">
+<td class="tblQmlPropNode"><p><a name="acceptableInput-prop"></a><span class="name">acceptableInput</span> : <span class="type">bool</span></p></td></tr></table></div>
+<div class="qmldoc"><p>True unless a validator rejects the text.</p></div></div>
+<br/>
+<div class="qmlitem"><div class="qmlproto"><table class="qmlname"><tr valign="top" class="odd">
+<td class="tblQmlPropNode"><p><a name="text-prop"></a><span class="name">text</span> : <span class="type">string</span></p></td></tr></table></div>
+<div class="qmldoc"><p>The text in the input.</p></div></div>
+<h2>Signal Handler Documentation</h2>
+<div class="qmlitem"><div class="qmlproto"><table class="qmlname"><tr valign="top" class="odd">
+<td class="tblQmlFuncNode"><p><a name="onAccepted-signal"></a>TextInput::<span class="name">onAccepted</span> ()</p></td></tr></table></div>
+<div class="qmldoc"><p>Called when Return is pressed.</p></div></div>
+</div></body></html>
+"""
+
+
+def _qt_section(html: str, fragment: str) -> str:
+    from qt4_doc_mcp_server.convert import extract_main, slice_fragment, to_markdown
+
+    soup, main, _title = extract_main(html)
+    return to_markdown(slice_fragment(soup, main, fragment, True))
+
+
+@pytest.mark.parametrize(
+    ("fragment", "own", "others"),
+    [
+        ("acceptableInput-prop", "True unless a validator", ("The text in the input.", "Return")),
+        ("text-prop", "The text in the input.", ("validator", "Return")),
+        ("onAccepted-signal", "Called when Return is pressed.", ("validator", "The text in")),
+    ],
+)
+def test_qml_member_reads_its_own_item(fragment: str, own: str, others: tuple) -> None:
+    """A Qt QML property, signal or method, which has no heading, reads its own item."""
+    section = _qt_section(QT4_QML_PAGE, fragment)
+    assert own in section
+    assert not any(other in section for other in others)
+    assert "Signal Handler Documentation" not in section
+
+
+def test_qt_section_stops_at_a_block_opening_with_a_heading() -> None:
+    """A section ends where a block that opens with a heading of its level starts
+    (Qt's <div class="descr"><h2>Detailed Description</h2>)."""
+    page = (
+        "<html><head><title>Qt 4.8: QFoo Class Reference</title></head><body>"
+        '<div class="content mainContent"><h1 class="title">QFoo Class Reference</h1>'
+        '<a name="public-functions"></a><h2>Public Functions</h2>'
+        '<table class="alignedsummary"><tr><td>void</td><td><b>bar</b> ()</td></tr></table>'
+        '<div class="descr"><a name="details"></a><h2>Detailed Description</h2><p>A foo.</p></div>'
+        '<div class="func"><h2>Member Function Documentation</h2>'
+        '<h3 class="fn"><a name="bar"></a>void QFoo::bar ()</h3><p>Bars.</p></div>'
+        "</div></body></html>"
+    )
+    section = _qt_section(page, "public-functions")
+    assert "bar" in section
+    assert "Detailed Description" not in section and "Bars." not in section
+
+
 QT_ATTRIBUTION = "Content © The Qt Company Ltd. and contributors — GNU Free Documentation License 1.3"
 
 

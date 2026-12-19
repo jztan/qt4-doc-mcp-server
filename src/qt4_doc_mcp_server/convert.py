@@ -170,11 +170,28 @@ def _unit_level(tag: PageElement | None) -> int | None:
     return None
 
 
+def _first_content(tag: PageElement) -> Tag | None:
+    """Return an element's first child element that is not an empty anchor
+    (``<div class="descr"><a name="details"></a><h2>`` gives the h2)."""
+    children = tag.find_all(True, recursive=False) if hasattr(tag, "find_all") else []
+    for child in children:
+        if child.name == "a" and not child.get_text(strip=True):
+            continue
+        return child
+    return None
+
+
 def _section_nodes(start: Tag, level: int) -> list[PageElement]:
-    """Return a section's start and the siblings before the next section of its level or above."""
+    """Return a section's start and the siblings before the next section of its level or above.
+
+    An element that begins with such a heading starts one too (Qt 4's
+    ``<div class="func"><h2>Member Function Documentation</h2>``).
+    """
     nodes = [start]
     for sib in start.find_next_siblings():
         sib_level = _unit_level(sib)
+        if sib_level is None:
+            sib_level = _heading_level(_first_content(sib))
         if sib_level is not None and sib_level <= level:
             break
         nodes.append(sib)
@@ -194,11 +211,10 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
 
     With section_only, a fragment that is not on the page gives None.
 
-    A member's section comes with its overloads: '#connect' also returns the
-    '#connect-2', ... (Qt 4) or '#connect-1', ... (Qt 6) sections within the
-    same enclosing section, wherever they are (Qt 6 does not always keep them
-    together), so one read covers every overload.  A numbered fragment
-    returns just that overload.
+    A Qt 4 QML property, signal or method is documented in a div.qmlitem
+    holding its anchor ('#text-prop', '#accepted-signal', '#selectAll-method'),
+    with no heading of its own; other sections are delimited by headings
+    (see _heading_section).
     """
     if not fragment:
         return root
@@ -211,6 +227,25 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
         return root
     if target is None:
         return None
+    item = target.find_parent("div", class_="qmlitem")
+    nodes = [item] if item is not None else _heading_section(target, frag)
+    # The nodes are all collected before any is moved: appending to the
+    # wrapper detaches a node, which would break sibling traversal.
+    wrapper = soup.new_tag("div")
+    for node in nodes:
+        wrapper.append(node)
+    return wrapper
+
+
+def _heading_section(target: Tag, frag: str) -> list[PageElement]:
+    """Return the section of the heading an anchor belongs to.
+
+    A member's section comes with its overloads: '#connect' also returns the
+    '#connect-2', ... (Qt 4) or '#connect-1', ... (Qt 6) sections within the
+    same enclosing section, wherever they are (Qt 6 does not always keep them
+    together), so one read covers every overload.  A numbered fragment
+    returns just that overload.
+    """
     # Qt docs mark anchors with empty <a name> tags placed inside the
     # heading (function docs) or just before it (guide sections); resolve
     # the anchor to the heading that owns the section.
@@ -220,12 +255,10 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
     if heading is None:
         heading = target.find_next(lambda t: _heading_level(t) is not None)
     if heading is None:
-        return target
+        return [target]
     level = _heading_level(heading)
     # A heading in a group of headings shares the description after the group.
     start = heading.parent if _unit_level(heading.parent) == level else heading
-    # Collect the section's nodes before moving any of them: appending to
-    # the wrapper detaches a node, which would break sibling traversal.
     nodes = _section_nodes(start, level)
     if not _OVERLOAD_SUFFIX_RE.search(frag):
         overload = re.compile(rf"{re.escape(frag)}-\d+")
@@ -240,10 +273,7 @@ def slice_fragment(soup, root, fragment: str | None, section_only: bool):
                 sib = section[-1].find_next_sibling()
             else:
                 sib = sib.find_next_sibling()
-    wrapper = soup.new_tag("div")
-    for node in nodes:
-        wrapper.append(node)
-    return wrapper
+    return nodes
 
 
 def to_markdown(root) -> str:
