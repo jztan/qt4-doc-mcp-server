@@ -55,6 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild the index, and warmup runs again
 
 ### Changed
+- QML property, signal and method signatures read as one line instead of a
+  one-cell Markdown table: `**text** : [string](qml-string.md)
+  *(read-only)*`, keeping the type links, with Qt 4's `read-only` and
+  `default` and Qt 5/6's `[read-only, since 6.2]` labels after it (Qt 4
+  glued `read-only` to the name). A Qt 6 property group gives its heading
+  and one line per property
 - A search result with a fragment previews that member in `context`: the
   start of its section, as `section_only` reads it, instead of the page's
   best-matching passage, which was often another member. Only the HTML

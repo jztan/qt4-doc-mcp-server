@@ -333,6 +333,7 @@ def fragment_preview(html: str, fragment: str, terms: List[str]) -> str | None:
     root = slice_fragment(piece, root, fragment, True)
     if root is None:
         return None
+    tidy(root)
     text = " ".join(root.get_text(" ", strip=True).split())
     if not text:
         return None
@@ -347,5 +348,96 @@ def fragment_preview(html: str, fragment: str, terms: List[str]) -> str | None:
     return text
 
 
-def to_markdown(root) -> str:
+def tidy(root: Tag) -> None:
+    """Rewrite markup that Markdown conversion renders badly, in place.
+
+    Called on what is about to be converted (a page or a section), after its
+    links are normalized; indexed text is taken without it.  QML member
+    signature tables become one-line signatures.
+    """
+    factory = BeautifulSoup("", "lxml")
+    for table in root.select("div.qmlproto table.qmlname"):
+        _tidy_qml_signature(table, factory)
+
+
+def to_markdown(root: Tag) -> str:
+    """Convert a page or section to Markdown, after tidying it."""
+    tidy(root)
     return markdownify.markdownify(str(root), heading_style="ATX")
+
+
+def _qml_labels(cell: Tag) -> list[str]:
+    """Remove and return a QML signature's labels: Qt 4's span.qmlreadonly
+    and span.qmldefault, Qt 5/6's "[read-only, since 6.2]" <code>."""
+    labels = []
+    for span in cell.select("span.qmlreadonly, span.qmldefault"):
+        labels.append(span.get_text(strip=True))
+        span.decompose()
+    for code in cell.select("code"):
+        text = code.get_text(strip=True)
+        if text.startswith("[") and text.endswith("]"):
+            labels.extend(part.strip() for part in text[1:-1].split(",") if part.strip())
+            code.decompose()
+    return labels
+
+
+def _replace_table(table: Tag, elements: list[Tag]) -> None:
+    """Put elements, those with content, where a table is, with the
+    div.table Qt 5/6 wrap it in."""
+    wrapper = table.parent
+    if wrapper is not None and wrapper.name == "div" and "table" in (wrapper.get("class") or ()):
+        table = wrapper
+    for element in elements:
+        if element.contents:
+            table.insert_before(element)
+    table.decompose()
+
+
+def _move_children(source: Tag, target: Tag) -> None:
+    """Move source's children to the end of target."""
+    for child in list(source.contents):
+        target.append(child.extract())
+
+
+def _tidy_qml_signature(table: Tag, factory: BeautifulSoup) -> None:
+    """Replace a QML member's signature table with one paragraph per row
+    (a Qt 6 property group has several, after its "font group" heading
+    row): the name in bold, the types keeping their links, the labels
+    after it."""
+    paragraphs = []
+    for cell in table.select("th, td"):
+        labels = _qml_labels(cell)
+        content = cell.find("p") or cell
+        for name in content.select("span.name"):
+            name.name = "strong"
+            name.attrs = {}
+        for anchor in content.select("a[name]"):
+            if not anchor.get("href"):
+                anchor.decompose()
+        paragraph = factory.new_tag("p")
+        _move_children(content, paragraph)
+        _tidy_signature_spacing(paragraph)
+        if labels:
+            label = factory.new_tag("em")
+            label.string = "(" + ", ".join(labels) + ")"
+            paragraph.append(" ")
+            paragraph.append(label)
+        paragraphs.append(paragraph)
+    if paragraphs:
+        _replace_table(table, paragraphs)
+
+
+def _tidy_signature_spacing(paragraph: Tag) -> None:
+    """Collapse a signature's whitespace: "f ( real x, real y )" -> "f(real x, real y)"."""
+    strings = list(paragraph.find_all(string=True))
+    for i, string in enumerate(strings):
+        text = re.sub(r"\s+", " ", string.replace("\xa0", " "))
+        text = re.sub(r"\s*\(\s*", "(", text)
+        text = re.sub(r"\s*\)", ")", text)
+        text = re.sub(r"\s+,", ",", text)
+        if i == 0:
+            text = text.lstrip()
+        if i == len(strings) - 1:
+            text = text.rstrip()
+        if text != string:
+            string.replace_with(text)

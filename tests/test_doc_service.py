@@ -629,6 +629,65 @@ def test_qml_member_reads_its_own_item(fragment: str, own: str, others: tuple) -
     assert "Signal Handler Documentation" not in section
 
 
+def _qt_markdown(html: str) -> str:
+    from qt4_doc_mcp_server.convert import extract_main, to_markdown
+
+    _soup, main, _title = extract_main(html)
+    return to_markdown(main)
+
+
+def test_qt4_qml_signatures_are_one_line() -> None:
+    """A Qt 4 QML signature table reads as one line: the name in bold, the
+    types keeping their links, the read-only and default labels after it."""
+    page = (
+        "<html><head><title>Qt 4.8: QML Component Element</title></head><body>"
+        '<div class="content mainContent"><h1 class="title">QML Component Element</h1>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname"><tr valign="top" class="odd">'
+        '<td class="tblQmlPropNode"><p><a name="targets-prop"></a><span class="qmlreadonly">read-only</span>'
+        '<span class="name">targets</span> : <span class="type"><a href="qml-list.html">list</a></span>'
+        '&lt;<span class="type"><a href="qml-item.html">Item</a></span>&gt;</p></td></tr></table></div>'
+        '<div class="qmldoc"><p>The items.</p></div></div>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname"><tr valign="top" class="odd">'
+        '<td class="tblQmlFuncNode"><p><a name="createObject-method"></a><span class="type">object</span> '
+        'Component::<span class="name">createObject</span> ( <span class="type">'
+        '<a href="qml-item.html">Item</a></span> <i>parent</i>, <span class="type">object</span> '
+        "<i>properties</i> )</p></td></tr></table></div>"
+        '<div class="qmldoc"><p>Creates an object.</p></div></div>'
+        "</div></body></html>"
+    )
+    markdown = _qt_markdown(page)
+    assert "| --- |" not in markdown
+    assert "**targets** : [list](qml-list.html)<[Item](qml-item.html)> *(read-only)*" in markdown
+    assert (
+        "object Component::**createObject**([Item](qml-item.html) *parent*, object *properties*)"
+        in markdown
+    )
+
+
+def test_qt6_qml_property_group_is_a_heading_and_one_line_each() -> None:
+    """A Qt 6 property group keeps its heading row; its "[...]" labels follow each property."""
+    page = (
+        "<html><head><title>Menu QML Type | Qt Labs Platform 6.10.3</title></head><body>"
+        '<div class="content mainContent"><h1 class="title">Menu QML Type</h1>'
+        '<div class="qmlitem"><div class="qmlproto" translate="no"><div class="table"><table class="qmlname">'
+        '<tr valign="top" class="even" id="icon-prop"><th class="centerAlign"><p><b>icon group</b></p></th></tr>'
+        '<tr valign="top" class="odd" id="icon.mask-prop"><td class="tblQmlPropNode"><p> '
+        '<span class="name">icon.mask</span> : <span class="type"><a href="../qtqml/qml-bool.html">bool</a></span> '
+        '<code class="details extra">[read-only, since 6.2]</code></p></td></tr>'
+        '<tr valign="top" class="odd" id="icon.name-prop"><td class="tblQmlPropNode"><p> '
+        '<span class="name">icon.name</span> : <span class="type">string</span></p></td></tr>'
+        "</table></div></div>"
+        '<div class="qmldoc"><p>The menu icon.</p></div></div>'
+        "</div></body></html>"
+    )
+    markdown = _qt_markdown(page)
+    assert "| --- |" not in markdown and "[read-only" not in markdown
+    assert (
+        "**icon group**\n\n**icon.mask** : [bool](../qtqml/qml-bool.html) *(read-only, since 6.2)*"
+        "\n\n**icon.name** : string\n\nThe menu icon." in markdown
+    )
+
+
 def test_qt_section_stops_at_a_block_opening_with_a_heading() -> None:
     """A section ends where a block that opens with a heading of its level starts
     (Qt's <div class="descr"><h2>Detailed Description</h2>)."""
