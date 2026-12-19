@@ -594,6 +594,28 @@ def member_settings(tmp_path: Path) -> Settings:
         '<tr id="anchors.fill-prop"><td><p><span class="name">anchors.fill</span> : Item</p></td></tr>'
         '</table></div><div class="qmldoc"><p>Anchors.</p></div></div>',
     ))
+    # Qt 6 anchors a QML signal, not its handler.
+    _write(root, "qml-mousearea.html", _qt_page(
+        "MouseArea QML Type",
+        '<ul><li><a href="qml-mousearea.html#clicked-signal">clicked</a>(MouseEvent mouse)</li></ul>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname">'
+        '<tr id="clicked-signal"><td><p><span class="name">clicked</span>(MouseEvent mouse)</p></td></tr>'
+        '</table></div><div class="qmldoc"><p>The handler is onClicked.</p></div></div>',
+    ))
+    # Enum values are rows of the enum's value table.  Qt 4 also has a QML
+    # Qt element named Qt, which documents no AlignLeft.
+    _write(root, "qml-qt.html", _qt_page(
+        "QML Qt Element", "<p>The QML global Qt object provides AlignLeft and other enums.</p>",
+    ))
+    _write(root, "qt.html", _qt_page(
+        "Qt Namespace",
+        '<h3 class="flags"><a name="AlignmentFlag-enum"></a>enum Qt::AlignmentFlag</h3>'
+        '<table class="valuelist"><tr><th>Constant</th><th>Value</th></tr>'
+        "<tr><td><tt>Qt::AlignLeft</tt></td><td><tt>0x0001</tt></td></tr>"
+        "<tr><td><tt>Qt::AlignRight</tt></td><td><tt>0x0002</tt></td></tr></table>"
+        '<h3 class="fn"><a name="convertFromPlainText"></a>QString Qt::convertFromPlainText ()</h3>'
+        '<table class="valuelist"><tr><td><tt>Qt::WhiteSpaceNormal</tt></td></tr></table>',
+    ))
     settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
     ensure_dirs(settings)
     build_index(settings.index_db_path, root)
@@ -605,6 +627,10 @@ def member_settings(tmp_path: Path) -> Settings:
 @pytest.mark.parametrize(
     ("query", "path", "fragment"),
     [
+        ("Qt::AlignLeft", "qt.md", "#AlignmentFlag-enum"),
+        ("Qt::AlignRight", "qt.md", "#AlignmentFlag-enum"),
+        ("MouseArea onClicked", "qml-mousearea.md", "#clicked-signal"),
+        ("MouseArea::onClicked", "qml-mousearea.md", "#clicked-signal"),
         ("QML ListView currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("QML ListView::currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("ListView section.property", "qml-listview.md", "#section.property-prop"),
@@ -616,7 +642,10 @@ async def test_qml_member_queries_carry_the_member_fragment(
 ) -> None:
     """A "QML" prefix and a grouped property ('anchors.fill') still name a
     QML type's member; a grouped property with no link of its own is found
-    by its group."""
+    by its group; a Qt 5/6 signal handler ('onClicked') names its signal; an
+    enum value ('Qt::AlignLeft') is found under its enum, and its page leads
+    another page of the same name that does not document it (Qt 4's QML Qt
+    element)."""
     result = await search_documentation(query=query)
     first = result["results"][0]
     assert (first["path"], first.get("fragment")) == (path, fragment)
@@ -807,6 +836,15 @@ async def test_class_and_member_words_carry_the_member_fragment(
     inherited = await _fragments("QTcpSocket readyRead")
     assert inherited["qtcpsocket.md"] is None
     assert inherited["qiodevice.md"] == "#readyRead"
+
+
+def test_enum_values_follow_only_an_enum_heading(member_settings: Settings) -> None:
+    """A value table under a function's heading is no enum's."""
+    with closing(search_module._open_read_only(member_settings.index_db_path)) as con:
+        rows = con.execute(
+            "SELECT name, target FROM anchors WHERE name IN ('AlignLeft', 'WhiteSpaceNormal')"
+        ).fetchall()
+    assert rows == [("AlignLeft", "AlignmentFlag-enum")]
 
 
 def test_class_and_member_query_finds_class_page(member_settings: Settings) -> None:

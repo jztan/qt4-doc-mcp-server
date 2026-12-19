@@ -127,6 +127,10 @@ _QT4_QML_TITLE_RE = re.compile(
 # A leading "QML" in a query names a QML type, as in "QML Item".
 _QML_PREFIX_RE = re.compile(r"^QML\s+(?:Type\s+)?(?=\S)", re.IGNORECASE)
 
+# A QML signal handler named in a query: 'onClicked' (Qt 5/6 anchor the
+# signal, '#clicked-signal'; Qt 4 anchors the handler).
+_HANDLER_RE = re.compile(r"(?<![\w.])on([A-Z])(?=\w)")
+
 # Queries containing any of these are treated as deliberate FTS5 syntax.
 _ADVANCED_QUERY_RE = re.compile(
     r'"|\*|\^|[(){}]|\b(?:AND|OR|NOT|NEAR)\b|\b(?:title|headings|body)\s*:'
@@ -195,6 +199,33 @@ def _extract_anchors(soup: BeautifulSoup, page_path: str) -> List[Tuple[str, str
                 continue
         rows[(text, None if page in ("", page_path) else page, target)] = None
     return list(rows)
+
+
+def _member_anchors(soup: BeautifulSoup) -> set[tuple[str, str]]:
+    """Return (name, anchor) pairs for members a page documents under
+    another member's anchor, beyond its own anchors and links.
+
+    An enum's values, rows of its value table ("Qt::AlignLeft"), are
+    documented under the enum's anchor ('#AlignmentFlag-enum').  A
+    'Class::member' query naming one gets that anchor as its fragment (see
+    _member_fragment).
+    """
+    found: set[tuple[str, str]] = set()
+    for table in soup.select("table.valuelist"):
+        heading = table.find_previous("h3")
+        if heading is None:
+            continue
+        named = heading.find("a", attrs={"name": True})
+        anchor = heading.get("id") or (named.get("name") if named else None)
+        if not isinstance(anchor, str) or not anchor.endswith("-enum"):
+            continue
+        for row in table.find_all("tr"):
+            cell = row.find("td")
+            for token in cell.get_text(" ").split() if cell else ():
+                _owner, sep, value = token.rpartition("::")
+                if sep and re.fullmatch(r"\w+", value):
+                    found.add((value, anchor))
+    return found
 
 
 def _extract_text_content(html: str | BeautifulSoup) -> Tuple[str, str, str]:
@@ -303,12 +334,17 @@ def _query_names(query: str) -> list[str]:
     Page-type words are dropped the same way they are from titles (see
     _entity_name), so "QObject Class", "Item QML Type" and "QML Item
     Element" name their pages; a leading "QML" is dropped too, so "QML
-    Item" names the Item QML type.
+    Item" names the Item QML type.  A QML signal handler also names its
+    signal: "MouseArea onClicked" names MouseArea's clicked signal.
     """
     names = [_entity_name(query)]
     qml = _QML_PREFIX_RE.sub("", query)
     if qml != query and not _QT4_QML_TITLE_RE.match(query):
         names.append(qml)
+    for name in list(names):
+        signal = _HANDLER_RE.sub(lambda m: m.group(1).lower(), name)
+        if signal != name:
+            names.append(signal)
     return names
 
 
@@ -413,6 +449,14 @@ def build_index(
                     path_rel = html_path.relative_to(docs_base).as_posix()
                     soup = BeautifulSoup(html_content, "lxml")
                     anchors = _extract_anchors(soup, path_rel)
+                    # Members documented under another's anchor (an enum's
+                    # values) follow the page's own anchors and links.
+                    own = set(anchors)
+                    anchors += [
+                        (name, None, target)
+                        for name, target in sorted(_member_anchors(soup))
+                        if (name, None, target) not in own
+                    ]
                     title, headings, body = _extract_text_content(soup)
 
                     # Skip if no meaningful content
@@ -971,8 +1015,10 @@ def search(
                 # replacement' has all three words on one unrelated page).
                 if (number == 1 and advanced) or len(rows) >= limit:
                     break
-            # Exact-name matches lead, whichever step found them.
-            rows.sort(key=lambda row: not row[-1])
+            # Exact-name matches lead, whichever step found them; for a
+            # member query, those documenting the member first (Qt 4's Qt
+            # namespace, not its QML Qt element, for 'Qt::AlignLeft').
+            rows.sort(key=lambda row: (not row[-1], bool(row[-1]) and row[0] not in pages))
             del rows[limit:]
 
             # BM25 scores are negative; report magnitudes.  Exact-name matches

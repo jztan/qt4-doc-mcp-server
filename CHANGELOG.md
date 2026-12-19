@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- A `Class::value` query naming a Qt enum value (`Qt::AlignLeft`,
+  `QAbstractSocket::ConnectedState`) gives the page documenting the enum
+  with its `fragment` (`#AlignmentFlag-enum`); the values have no anchors of
+  their own. Among pages named after the class, the one documenting the
+  member comes first: Qt 4's Qt namespace, not its QML Qt element
+- A QML signal handler names its signal: `MouseArea onClicked` gives
+  `#clicked-signal` in Qt 5/6, which anchor the signal (Qt 4 anchors
+  `#onClicked-signal`)
 - QML member queries may name the type with a leading "QML" (`QML ListView
   currentIndex`, `QML ListView::currentIndex`) and a grouped property
   (`Item anchors.fill`): the type's page gets the member's `fragment`
