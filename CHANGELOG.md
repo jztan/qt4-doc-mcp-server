@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- QML member queries may name the type with a leading "QML" (`QML ListView
+  currentIndex`, `QML ListView::currentIndex`) and a grouped property
+  (`Item anchors.fill`): the type's page gets the member's `fragment`
+  (`#anchors.fill-prop`), or its group's when the page does not link the
+  grouped property itself
 - Two-word `Class member` queries (`QWidget setGeometry`, `setGeometry
   QWidget`: a capitalized class and a lower-case member) are treated like
   `Class::member` when the index documents that member for the class, as an

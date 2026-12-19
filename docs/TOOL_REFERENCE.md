@@ -166,7 +166,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 | `path` | string | Root-relative local documentation path |
 | `section` | string | Top-level directory of the page (`root` for pages at the documentation root), e.g. `qtcore` or `qtnetwork` |
 | `page_type` | string | `page`, `members`, `obsolete`, `compat`, `member-index` (Qt 4's All Functions) or `source` |
-| `fragment` | string | Only for a `Class::member` or `Class member` query (`QWidget setGeometry`), on the class page or, for an inherited member, the base class page that documents the member: the member's anchor (e.g. `#setGeometry`, or `#geometry-prop` for a property access function). Also for a one-word query naming a global function or macro (`qobject_cast`, `Q_OBJECT`), on the page documenting it. Pass it to `read_documentation` with `section_only=true` |
+| `fragment` | string | Only for a `Class::member` or `Class member` query (`QWidget setGeometry`; for QML also `QML ListView currentIndex` and a grouped property, `Item anchors.fill`), on the class page or, for an inherited member, the base class page that documents the member: the member's anchor (e.g. `#setGeometry`, or `#geometry-prop` for a property access function). Also for a one-word query naming a global function or macro (`qobject_cast`, `Q_OBJECT`), on the page documenting it. Pass it to `read_documentation` with `section_only=true` |
 | `score` | float | Kind-weighted BM25 relevance score (higher = more relevant) |
 | `context` | string | Snippet with `<b>` tags highlighting matches |
 

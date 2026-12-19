@@ -106,8 +106,12 @@ _MEMBER_LIST_TITLE_RE = re.compile(r"^List of All Members\b", re.IGNORECASE)
 # Qt 4's index of every class's functions (functions.html).
 _MEMBER_INDEX_TITLE_RE = re.compile(r"^All Functions$", re.IGNORECASE)
 _EXAMPLE_FILE_TITLE_RE = re.compile(r"\bExample File$", re.IGNORECASE)
-# A two-word query ('QWidget setGeometry', 'update() QWidget').
-_TWO_WORD_QUERY_RE = re.compile(r"\s*(\w+)(?:\(\))?\s+(\w+)(?:\(\))?\s*")
+# A member name: a word, or a QML grouped property ('anchors.fill').
+_MEMBER_NAME = r"\w+(?:\.\w+)*"
+# A two-word query ('QWidget setGeometry', 'update() QWidget', 'Item anchors.fill').
+_TWO_WORD_QUERY_RE = re.compile(
+    rf"\s*({_MEMBER_NAME})(?:\(\))?\s+({_MEMBER_NAME})(?:\(\))?\s*"
+)
 
 # Title suffixes stripped to obtain the documented entity's name.
 _NAME_SUFFIX_RE = re.compile(
@@ -129,6 +133,7 @@ _ADVANCED_QUERY_RE = re.compile(
 )
 _TERM_RE = re.compile(r"\w+")
 _WORD_RE = re.compile(r"^\w+$")
+_MEMBER_NAME_RE = re.compile(rf"^{_MEMBER_NAME}$")
 
 
 @dataclass
@@ -165,7 +170,8 @@ def _extract_anchors(soup: BeautifulSoup, page_path: str) -> List[Tuple[str, str
 
     page_path is the page's root-relative HTML path.  page is None for an
     anchor on the page itself, or the root-relative HTML path of the page a
-    link leads to.  Only single-word names and anchors are kept, and only
+    link leads to.  Only single-word anchors are kept, and links whose
+    text is a member name (a word, or a dotted 'anchors.fill'), and only
     links to HTML pages: a member list may also link a source file.
     """
     rows: dict[Tuple[str, str | None, str], None] = {}
@@ -179,7 +185,7 @@ def _extract_anchors(soup: BeautifulSoup, page_path: str) -> List[Tuple[str, str
             continue
         page, _, target = href.partition("#")
         text = el.get_text(strip=True)
-        if not (_WORD_RE.match(text) and re.match(r"^[\w-]+$", target)):
+        if not (_MEMBER_NAME_RE.match(text) and re.match(r"^[\w.-]+$", target)):
             continue
         if page:
             if PurePosixPath(page).suffix.lower() != ".html":
@@ -289,6 +295,21 @@ def _entity_name(text: str) -> str:
     if qt4_qml:
         return qt4_qml.group("basic") or qt4_qml.group("element")
     return _NAME_SUFFIX_RE.sub("", text)
+
+
+def _query_names(query: str) -> list[str]:
+    """Return names a query may give for a page.
+
+    Page-type words are dropped the same way they are from titles (see
+    _entity_name), so "QObject Class", "Item QML Type" and "QML Item
+    Element" name their pages; a leading "QML" is dropped too, so "QML
+    Item" names the Item QML type.
+    """
+    names = [_entity_name(query)]
+    qml = _QML_PREFIX_RE.sub("", query)
+    if qml != query and not _QT4_QML_TITLE_RE.match(query):
+        names.append(qml)
+    return names
 
 
 def _page_name(title: str, kind: str) -> str:
@@ -581,7 +602,7 @@ def class_and_member(query: str) -> tuple[str, str] | None:
     """
     owner, sep, rest = query.rpartition("::")
     if sep:
-        member = re.match(r"\s*(\w+)", rest)
+        member = re.match(rf"\s*({_MEMBER_NAME})", rest)
         return (owner.strip(), member.group(1)) if member else None
     words = _TWO_WORD_QUERY_RE.fullmatch(query)
     if not words:
@@ -607,11 +628,21 @@ def _member_query(
     page or a link on its member list, not a mention in body text, as in
     'Qt event'.  Otherwise the result is (None, {}).
     """
-    named = class_and_member(query.replace('"', " ").strip())
-    pages = _member_pages(con, *named) if named else {}
-    if named and not pages and "::" not in query:
-        return None, {}
-    return named, pages
+    plain = query.replace('"', " ").strip()
+    # The names the query may give too: "QML ListView currentIndex" names
+    # ListView's member (see _query_names).
+    first = None
+    for variant in dict.fromkeys([plain, *_query_names(plain)]):
+        named = class_and_member(variant)
+        if named is None:
+            continue
+        first = first or named
+        pages = _member_pages(con, *named)
+        if pages:
+            return named, pages
+    if first and "::" in query:
+        return first, {}
+    return None, {}
 
 
 def _fts_query_attempts(query: str, named: tuple[str, str] | None = None) -> List[str]:
@@ -649,18 +680,15 @@ def _exact_name_candidates(query: str, named: tuple[str, str] | None = None) -> 
 
     For a query naming a class member, named is (class, member) (see
     _member_query) and the class name also counts, so the class reference
-    page is preferred.  Page-type words are dropped the same way they are
-    from titles (see _entity_name), so "QObject Class", "Item QML Type" and
-    "QML Item Element" match by name; a leading "QML" is dropped too, so
-    "QML Item" matches the Item QML type.
+    page is preferred.  The names a query may give count too (see
+    _query_names): "QObject Class", "Item QML Type", "QML Item Element" and
+    "QML Item" match their pages by name.
     """
     plain = query.replace('"', " ").strip().removesuffix("()")
-    candidates = [_name_key(plain), _name_key(_entity_name(plain))]
+    candidates = [_name_key(plain)]
+    candidates.extend(_name_key(name) for name in _query_names(plain))
     if named:
         candidates.append(_name_key(named[0]))
-    qml = _QML_PREFIX_RE.sub("", plain)
-    if qml != plain and not _QT4_QML_TITLE_RE.match(plain):
-        candidates.append(_name_key(qml))
     return list(dict.fromkeys(c for c in candidates if c))
 
 
@@ -692,7 +720,8 @@ def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, s
     For each page named cls, that is the page itself if it documents the
     member, or else the page its member list (see _member_list_path) links
     the member to: QPushButton::clicked is documented on QAbstractButton's
-    page.
+    page.  A member of a QML property group ('anchors.fill') that has no
+    anchor of its own is found by its group's ('anchors').
     """
     terms = _TERM_RE.findall(cls)
     if not terms:
@@ -704,8 +733,11 @@ def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, s
         "SELECT rowid, path FROM docs WHERE docs MATCH ? AND name = ?",
         (in_title, _name_key(cls)),
     ).fetchall()
+    group = member.partition(".")[0]
     for doc, path in classes:
-        fragment = _member_fragment(con, doc, member)
+        fragment = _member_fragment(con, doc, member) or (
+            group != member and _member_fragment(con, doc, group)
+        )
         if fragment:
             pages.setdefault(doc, fragment)
             continue

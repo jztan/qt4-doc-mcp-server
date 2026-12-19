@@ -237,6 +237,8 @@ def test_query_attempts_quote_plain_terms() -> None:
         (" QWidget :: update", ("QWidget", "update")),
         ("QWidget setGeometry", ("QWidget", "setGeometry")),
         ("update() QWidget", ("QWidget", "update")),
+        ("Item anchors.fill", ("Item", "anchors.fill")),
+        ("Item::anchors.fill", ("Item", "anchors.fill")),
         ("QObject::", None),
         ("event loop", None),
         ("Drag Drop", None),
@@ -575,11 +577,49 @@ def member_settings(tmp_path: Path) -> Settings:
         '<h3 class="fn"><a name="clicked"></a>void QDialogButtonBox::clicked ()</h3>'
         "<p>Emitted when a QPushButton in the box is clicked.</p>",
     ))
+    # QML: Qt 4 links each grouped property; Qt 6 anchors only the group.
+    _write(root, "qml-listview.html", _qt_page(
+        "QML ListView Element",
+        '<ul><li><a href="qml-listview.html#currentIndex-prop">currentIndex</a> : int</li>'
+        '<li><a href="qml-listview.html#section.property-prop">section.property</a> : string</li></ul>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname"><tr><td><p>'
+        '<a name="currentIndex-prop"></a><span class="name">currentIndex</span> : int</p></td></tr>'
+        '</table></div><div class="qmldoc"><p>The current item.</p></div></div>',
+    ))
+    _write(root, "qml-item.html", _qt_page(
+        "Item QML Type",
+        '<ul><li><a href="qml-item.html#anchors-prop">anchors</a></li></ul>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname">'
+        '<tr id="anchors-prop"><th><p><b>anchors group</b></p></th></tr>'
+        '<tr id="anchors.fill-prop"><td><p><span class="name">anchors.fill</span> : Item</p></td></tr>'
+        '</table></div><div class="qmldoc"><p>Anchors.</p></div></div>',
+    ))
     settings = Settings(qt_doc_base=root, preindex_docs=False, md_cache_size=4)
     ensure_dirs(settings)
     build_index(settings.index_db_path, root)
     configure_from_settings(settings)
     return settings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("query", "path", "fragment"),
+    [
+        ("QML ListView currentIndex", "qml-listview.md", "#currentIndex-prop"),
+        ("QML ListView::currentIndex", "qml-listview.md", "#currentIndex-prop"),
+        ("ListView section.property", "qml-listview.md", "#section.property-prop"),
+        ("Item anchors.fill", "qml-item.md", "#anchors-prop"),
+    ],
+)
+async def test_qml_member_queries_carry_the_member_fragment(
+    member_settings: Settings, query: str, path: str, fragment: str
+) -> None:
+    """A "QML" prefix and a grouped property ('anchors.fill') still name a
+    QML type's member; a grouped property with no link of its own is found
+    by its group."""
+    result = await search_documentation(query=query)
+    first = result["results"][0]
+    assert (first["path"], first.get("fragment")) == (path, fragment)
 
 
 async def _fragments(query: str) -> dict[str, str | None]:
