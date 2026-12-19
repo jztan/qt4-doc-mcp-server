@@ -588,11 +588,31 @@ def member_settings(tmp_path: Path) -> Settings:
     ))
     _write(root, "qml-item.html", _qt_page(
         "Item QML Type",
-        '<ul><li><a href="qml-item.html#anchors-prop">anchors</a></li></ul>'
+        '<ul><li><a href="qml-item.html#anchors-prop">anchors</a></li>'
+        '<li><a href="qml-item.html#width-prop">width</a> : real</li></ul>'
         '<div class="qmlitem"><div class="qmlproto"><table class="qmlname">'
         '<tr id="anchors-prop"><th><p><b>anchors group</b></p></th></tr>'
         '<tr id="anchors.fill-prop"><td><p><span class="name">anchors.fill</span> : Item</p></td></tr>'
-        '</table></div><div class="qmldoc"><p>Anchors.</p></div></div>',
+        '</table></div><div class="qmldoc"><p>Anchors.</p></div></div>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname">'
+        '<tr id="width-prop"><td><p><span class="name">width</span> : real</p></td></tr>'
+        '</table></div><div class="qmldoc"><p>The width.</p></div></div>',
+    ))
+    # A property change handler ('onTextChanged') handles the property's
+    # change; Rectangle inherits Item's width.
+    _write(root, "qml-textinput.html", _qt_page(
+        "TextInput QML Type",
+        '<ul><li><a href="qml-textinput.html#text-prop">text</a> : string</li></ul>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname">'
+        '<tr id="text-prop"><td><p><span class="name">text</span> : string</p></td></tr>'
+        '</table></div><div class="qmldoc"><p>The text. Its handler is onTextChanged.</p></div></div>',
+    ))
+    _write(root, "qml-rectangle.html", _qt_page(
+        "Rectangle QML Type", "<p>A filled rectangle, with onWidthChanged.</p>",
+    ))
+    _write(root, "qml-rectangle-members.html", _qt_page(
+        "List of All Members for Rectangle",
+        '<ul><li><a href="qml-item.html#width-prop">width</a> : real</li></ul>',
     ))
     # Qt 6 anchors a QML signal, not its handler.
     _write(root, "qml-mousearea.html", _qt_page(
@@ -631,6 +651,7 @@ def member_settings(tmp_path: Path) -> Settings:
         ("Qt::AlignRight", "qt.md", "#AlignmentFlag-enum"),
         ("MouseArea onClicked", "qml-mousearea.md", "#clicked-signal"),
         ("MouseArea::onClicked", "qml-mousearea.md", "#clicked-signal"),
+        ("TextInput onTextChanged", "qml-textinput.md", "#text-prop"),
         ("QML ListView currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("QML ListView::currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("ListView section.property", "qml-listview.md", "#section.property-prop"),
@@ -642,8 +663,9 @@ async def test_qml_member_queries_carry_the_member_fragment(
 ) -> None:
     """A "QML" prefix and a grouped property ('anchors.fill') still name a
     QML type's member; a grouped property with no link of its own is found
-    by its group; a Qt 5/6 signal handler ('onClicked') names its signal; an
-    enum value ('Qt::AlignLeft') is found under its enum, and its page leads
+    by its group; a Qt 5/6 signal handler ('onClicked') names its signal,
+    and a property change handler ('onTextChanged') its property; an enum
+    value ('Qt::AlignLeft') is found under its enum, and its page leads
     another page of the same name that does not document it (Qt 4's QML Qt
     element)."""
     result = await search_documentation(query=query)
@@ -671,16 +693,31 @@ async def test_member_query_results_carry_the_member_fragment(member_settings: S
 
 @pytest.mark.asyncio
 async def test_inherited_member_page_follows_the_class_page(member_settings: Settings) -> None:
-    """The page documenting an inherited member is added below the class page."""
+    """The page documenting an inherited member is added below the class page,
+    which names it as inherited_from."""
     result = await search_documentation(query="QPushButton::clicked")
-    found = [(r["path"], r.get("fragment")) for r in result["results"]]
-    assert found[:2] == [("qpushbutton.md", None), ("qabstractbutton.md", "#clicked")]
+    found = [
+        (r["path"], r.get("fragment"), r.get("inherited_from")) for r in result["results"]
+    ]
+    assert found[:2] == [
+        ("qpushbutton.md", None, "qabstractbutton.md#clicked"),
+        ("qabstractbutton.md", "#clicked", None),
+    ]
     # Another class's member of the same name gets no fragment.
-    assert ("qdialogbuttonbox.md", None) in found
+    assert ("qdialogbuttonbox.md", None, None) in found
     scores = [r["score"] for r in result["results"]]
     assert scores == sorted(scores, reverse=True)
-    # A limit still holds, and a scope leaves out pages from other sections.
-    assert len((await search_documentation(query="QPushButton::clicked", limit=1))["results"]) == 1
+    # A limit still holds, and the class page still names where to read.
+    limited = (await search_documentation(query="QPushButton::clicked", limit=1))["results"]
+    assert [(r["path"], r.get("inherited_from")) for r in limited] == [
+        ("qpushbutton.md", "qabstractbutton.md#clicked"),
+    ]
+    # A property change handler of an inherited QML property.
+    first = (await search_documentation(query="Rectangle onWidthChanged"))["results"][0]
+    assert (first["path"], first.get("inherited_from")) == (
+        "qml-rectangle.md", "qml-item.md#width-prop",
+    )
+    # A scope leaves out pages from other sections.
     assert search(member_settings.index_db_path, "QPushButton::clicked", scope="other/") == []
 
 

@@ -130,6 +130,9 @@ _QML_PREFIX_RE = re.compile(r"^QML\s+(?:Type\s+)?(?=\S)", re.IGNORECASE)
 # A QML signal handler named in a query: 'onClicked' (Qt 5/6 anchor the
 # signal, '#clicked-signal'; Qt 4 anchors the handler).
 _HANDLER_RE = re.compile(r"(?<![\w.])on([A-Z])(?=\w)")
+# A QML property change handler: 'onTextChanged' handles the text property's
+# change, documented as the property ('#text-prop').
+_CHANGE_HANDLER_RE = re.compile(r"(?<![\w.])on([A-Z])(\w*?)Changed(?!\w)")
 
 # Queries containing any of these are treated as deliberate FTS5 syntax.
 _ADVANCED_QUERY_RE = re.compile(
@@ -150,6 +153,9 @@ class SearchResult:
     section: str = ROOT_SECTION
     page_type: str = KIND_PAGE
     fragment: str | None = None
+    # For a class page that inherits a queried member: the path and fragment
+    # of the page documenting it ('qtwidgets/qabstractbutton.md#clicked').
+    inherited_from: str | None = None
 
 
 class SearchUnavailable(DocumentationError):
@@ -335,7 +341,9 @@ def _query_names(query: str) -> list[str]:
     _entity_name), so "QObject Class", "Item QML Type" and "QML Item
     Element" name their pages; a leading "QML" is dropped too, so "QML
     Item" names the Item QML type.  A QML signal handler also names its
-    signal: "MouseArea onClicked" names MouseArea's clicked signal.
+    signal: "MouseArea onClicked" names MouseArea's clicked signal.  A
+    property change handler names the property after its change signal:
+    "TextInput onTextChanged" names textChanged, then the text property.
     """
     names = [_entity_name(query)]
     qml = _QML_PREFIX_RE.sub("", query)
@@ -343,8 +351,8 @@ def _query_names(query: str) -> list[str]:
         names.append(qml)
     for name in list(names):
         signal = _HANDLER_RE.sub(lambda m: m.group(1).lower(), name)
-        if signal != name:
-            names.append(signal)
+        prop = _CHANGE_HANDLER_RE.sub(lambda m: m.group(1).lower() + m.group(2), name)
+        names.extend(n for n in (signal, prop) if n != name)
     return names
 
 
@@ -662,15 +670,17 @@ def class_and_member(query: str) -> tuple[str, str] | None:
 
 def _member_query(
     con: sqlite3.Connection, query: str
-) -> tuple[tuple[str, str] | None, dict[int, str]]:
-    """Return ((class, member), pages) for a query naming a class member.
+) -> tuple[tuple[str, str] | None, dict[int, str], dict[int, tuple[int, str]]]:
+    """Return ((class, member), pages, inherited) for a query naming a class
+    member.
 
-    pages is {docs rowid: fragment} for the pages documenting the member (see
-    _member_pages).  A qualified 'Class::member' query is taken as written.
+    pages is {docs rowid: fragment} for the pages documenting the member, and
+    inherited is {class page rowid: (docs rowid, fragment)} for the class
+    pages that inherit it (see _member_pages).  A qualified 'Class::member' query is taken as written.
     A two-word query of that shape ('QWidget setGeometry') counts only when
     the index documents the member for the class: an anchor on the class
     page or a link on its member list, not a mention in body text, as in
-    'Qt event'.  Otherwise the result is (None, {}).
+    'Qt event'.  Otherwise the result is (None, {}, {}).
     """
     plain = query.replace('"', " ").strip()
     # The names the query may give too: "QML ListView currentIndex" names
@@ -681,12 +691,12 @@ def _member_query(
         if named is None:
             continue
         first = first or named
-        pages = _member_pages(con, *named)
+        pages, inherited = _member_pages(con, *named)
         if pages:
-            return named, pages
+            return named, pages, inherited
     if first and "::" in query:
-        return first, {}
-    return None, {}
+        return first, {}, {}
+    return None, {}, {}
 
 
 def _fts_query_attempts(query: str, named: tuple[str, str] | None = None) -> List[str]:
@@ -758,21 +768,26 @@ def _member_list_path(path: str) -> str:
     return str(page.with_name(f"{page.stem}-members.md"))
 
 
-def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, str]:
-    """Return {docs rowid: fragment} for the pages documenting a class member.
+def _member_pages(
+    con: sqlite3.Connection, cls: str, member: str
+) -> tuple[dict[int, str], dict[int, tuple[int, str]]]:
+    """Return (pages, inherited) for a class member.
 
-    For each page named cls, that is the page itself if it documents the
-    member, or else the page its member list (see _member_list_path) links
-    the member to: QPushButton::clicked is documented on QAbstractButton's
-    page.  A member of a QML property group ('anchors.fill') that has no
-    anchor of its own is found by its group's ('anchors').
+    pages is {docs rowid: fragment} for the pages documenting it.  For each
+    page named cls, that is the page itself if it documents the member, or
+    else the page its member list (see _member_list_path) links the member
+    to: QPushButton::clicked is documented on QAbstractButton's page.  That
+    class page is then in inherited, {class page rowid: (docs rowid,
+    fragment)}.  A member of a QML property group ('anchors.fill') that has
+    no anchor of its own is found by its group's ('anchors').
     """
     terms = _TERM_RE.findall(cls)
     if not terms:
-        return {}
+        return {}, {}
     # The class name in the title condition narrows the match to its pages.
     in_title = f"title : ({_quoted_terms_query(terms, 'AND')})"
     pages: dict[int, str] = {}
+    inherited: dict[int, tuple[int, str]] = {}
     classes = con.execute(
         "SELECT rowid, path FROM docs WHERE docs MATCH ? AND name = ?",
         (in_title, _name_key(cls)),
@@ -792,7 +807,9 @@ def _member_pages(con: sqlite3.Connection, cls: str, member: str) -> dict[int, s
         home = member_list and _member_home(con, member_list[0], member)
         if home:
             pages.setdefault(*home)
-    return pages
+            if home[0] != doc:
+                inherited[doc] = home
+    return pages, inherited
 
 
 def _symbol_pages(
@@ -982,7 +999,7 @@ def search(
     try:
         con = _open_read_only(db_path)
         try:
-            named, pages = _member_query(con, query)
+            named, pages, inherited = _member_query(con, query)
             attempts = _fts_query_attempts(query, named)
             if not attempts:
                 return []
@@ -1077,6 +1094,16 @@ def search(
                     position=position,
                     section=scope.removesuffix("/") if scoped else None,
                 )
+            # A class page inheriting the member names the page documenting
+            # it, which may not make the results (limit 1, or another scope).
+            for result, doc in zip(results[:limit], docs):
+                home = inherited.get(doc)
+                if home and not result.fragment:
+                    row = con.execute(
+                        "SELECT path FROM docs WHERE rowid = ?", (home[0],)
+                    ).fetchone()
+                    if row:
+                        result.inherited_from = f"{row[0]}{home[1]}"
             return results[:limit]
 
         finally:

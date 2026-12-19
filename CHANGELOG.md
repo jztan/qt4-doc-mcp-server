@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- A search result for a class page that inherits the queried member names
+  the page documenting it: `QPushButton clicked` gives `qpushbutton.md` with
+  `inherited_from: "qtwidgets/qabstractbutton.md#clicked"`, for Qt and QML
+  classes alike, even when `limit` or `scope` leaves that page out
+- A QML property change handler names its property: `TextInput
+  onTextChanged` gives `#text-prop` (a documented `textChanged` signal is
+  still found first)
 - A `Class::value` query naming a Qt enum value (`Qt::AlignLeft`,
   `QAbstractSocket::ConnectedState`) gives the page documenting the enum
   with its `fragment` (`#AlignmentFlag-enum`); the values have no anchors of

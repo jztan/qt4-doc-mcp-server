@@ -455,7 +455,10 @@ async def search_documentation(
     follows the class page, a base class's page for an inherited member, and
     has a 'fragment': pass it too, with section_only=True, to read just the
     member.  So does the page documenting a global function or macro named
-    by a one-word query ('qobject_cast', 'Q_OBJECT').
+    by a one-word query ('qobject_cast', 'Q_OBJECT').  A class page that
+    inherits the member names that page and fragment as 'inherited_from'
+    ('qtwidgets/qabstractbutton.md#clicked'), which read_documentation takes
+    as its path.
 
     Args:
         query: Search terms
@@ -469,7 +472,8 @@ async def search_documentation(
         Dictionary with results array containing title, path, section,
         page_type, score, context snippet and, for a 'Class::member' or
         'Class member' or symbol query, the fragment on the page documenting
-        it; such a result's context is the start of that member's section
+        it; such a result's context is the start of that member's section.
+        A class page inheriting the member has inherited_from instead
     """
     settings = _get_settings()
 
@@ -519,6 +523,8 @@ async def search_documentation(
                 preview = previews.get(id(r))
                 if preview:
                     item["context"] = preview
+            if r.inherited_from:
+                item["inherited_from"] = r.inherited_from
             items.append(item)
 
         return {
