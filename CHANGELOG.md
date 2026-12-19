@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- A member may be spelled as words after or before its class: `QPainter
+  draw text` gives `qpainter.md#drawText` first, and `QWidget set window
+  title` the member setWindowTitle, when the index documents that member
+  for the class
 - A QML member written as QML code writes it is found on its type's page:
   `Component.onCompleted` gives `#completed-signal`, `Layout.fillWidth`
   `#fillWidth-attached-prop`, and an enum value listed in a property's

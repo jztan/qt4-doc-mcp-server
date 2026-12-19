@@ -146,6 +146,10 @@ _ADVANCED_QUERY_RE = re.compile(
 _TERM_RE = re.compile(r"\w+")
 _WORD_RE = re.compile(r"^\w+$")
 _MEMBER_NAME_RE = re.compile(rf"^{_MEMBER_NAME}$")
+# A member spelled as lower-case words after or before its class
+# ('QPainter draw text'), of at most this many words.
+_MAX_SPELLED_WORDS = 4
+_SPELLED_WORD_RE = re.compile(r"^[a-z][a-z0-9]*$")
 # What separates words in a name (see _name_key).
 _NAME_SEPARATOR_RE = re.compile(r"[/,]|(?<!:):(?!:)")
 _NAME_DASHES = {"-", "\u2013", "\u2014"}
@@ -731,27 +735,41 @@ def _member_query(
 
     pages is {docs rowid: fragment} for the pages documenting the member, and
     inherited is {class page rowid: (docs rowid, fragment)} for the class
-    pages that inherit it (see _member_pages).  A qualified 'Class::member' query is taken as written.
-    A two-word query of that shape ('QWidget setGeometry') counts only when
-    the index documents the member for the class: an anchor on the class
-    page or a link on its member list, not a mention in body text, as in
-    'Qt event'.  Otherwise the result is (None, {}, {}).
+    pages that inherit it (see _member_pages).  A qualified 'Class::member'
+    query is taken as written.  A two-word query of that shape ('QWidget
+    setGeometry') counts only when the index documents the member for the
+    class: an anchor on the class page or a link on its member list, not a
+    mention in body text, as in 'Qt event'.  So does a member spelled as
+    words ('QPainter draw text' names drawText).  Otherwise the result is
+    (None, {}, {}).
     """
     plain = query.replace('"', " ").strip()
     # The names the query may give too: "QML ListView currentIndex" names
     # ListView's member (see _query_names).
-    first = None
-    for variant in dict.fromkeys([plain, *_query_names(plain)]):
-        named = class_and_member(variant)
-        if named is None:
-            continue
-        first = first or named
+    variants = dict.fromkeys([plain, *_query_names(plain)])
+    named_pairs = [named for named in map(class_and_member, variants) if named]
+    first = named_pairs[0] if named_pairs else None
+    for named in dict.fromkeys(named_pairs + _spelled_members(plain)):
         pages, inherited = _member_pages(con, *named)
         if pages:
             return named, pages, inherited
     if first and "::" in query:
         return first, {}, {}
     return None, {}, {}
+
+
+def _spelled_members(query: str) -> List[tuple[str, str]]:
+    """Return (class, member) for a class named with its member spelled as
+    words: 'QPainter draw text' and 'draw text QPainter' give (QPainter,
+    drawText), 'QWidget set window title' (QWidget, setWindowTitle)."""
+    words = query.split()
+    if not 3 <= len(words) <= _MAX_SPELLED_WORDS + 1:
+        return []
+    found = []
+    for cls, rest in ((words[0], words[1:]), (words[-1], words[:-1])):
+        if cls[:1].isupper() and all(_SPELLED_WORD_RE.match(w) for w in rest):
+            found.append((cls, rest[0] + "".join(w[:1].upper() + w[1:] for w in rest[1:])))
+    return found
 
 
 def _fts_query_attempts(query: str, named: tuple[str, str] | None = None) -> List[str]:

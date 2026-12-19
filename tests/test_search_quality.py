@@ -706,6 +706,8 @@ def member_settings(tmp_path: Path) -> Settings:
         ("Text.NoWrap", "qml-text.md", "#wrapMode-prop"),
         ("QString operator+=", "qstring.md", "#operator-2b-eq"),
         ("QString::operator[]()", "qstring.md", "#operator-5b-5d"),
+        ("QWidget set geometry", "qwidget.md", "#geometry-prop"),
+        ("set geometry QWidget", "qwidget.md", "#geometry-prop"),
         ("QML ListView currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("QML ListView::currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("ListView section.property", "qml-listview.md", "#section.property-prop"),
@@ -721,7 +723,8 @@ async def test_qml_member_queries_carry_the_member_fragment(
     and a property change handler ('onTextChanged') its property; QML code's
     'Component.onCompleted' names a member, as 'Text.WordWrap' names the
     property its description lists that value under; an operator is a member
-    ('QString operator+='); an enum value ('Qt::AlignLeft') is found under its enum, and its page leads
+    ('QString operator+='), as is one spelled as words ('QWidget set
+    geometry'); an enum value ('Qt::AlignLeft') is found under its enum, and its page leads
     another page of the same name that does not document it (Qt 4's QML Qt
     element)."""
     result = await search_documentation(query=query)
@@ -768,6 +771,11 @@ async def test_inherited_member_page_follows_the_class_page(member_settings: Set
     assert [(r["path"], r.get("inherited_from")) for r in limited] == [
         ("qpushbutton.md", "qabstractbutton.md#clicked"),
     ]
+    # An inherited member spelled as words.
+    first = (await search_documentation(query="QTcpSocket ready read"))["results"][0]
+    assert (first["path"], first.get("inherited_from")) == (
+        "qtcpsocket.md", "qiodevice.md#readyRead",
+    )
     # A property change handler of an inherited QML property.
     first = (await search_documentation(query="Rectangle onWidthChanged"))["results"][0]
     assert (first["path"], first.get("inherited_from")) == (
@@ -968,6 +976,18 @@ def test_enum_values_follow_only_an_enum_heading(member_settings: Settings) -> N
             "SELECT name, target FROM anchors WHERE name IN ('AlignLeft', 'WhiteSpaceNormal')"
         ).fetchall()
     assert rows == [("AlignLeft", "AlignmentFlag-enum")]
+
+
+def test_spelled_members() -> None:
+    """A class with lower-case words before or after it spells a member."""
+    spelled = search_module._spelled_members
+    assert spelled("QPainter draw text") == [("QPainter", "drawText")]
+    assert spelled("draw text QPainter") == [("QPainter", "drawText")]
+    assert spelled("QWidget set window title") == [("QWidget", "setWindowTitle")]
+    assert spelled("QWidget setGeometry") == []
+    assert spelled("QWidget set the window title now") == []
+    assert spelled("Signals and Slots") == []
+    assert spelled("read a file") == []
 
 
 def test_class_and_member_query_finds_class_page(member_settings: Settings) -> None:

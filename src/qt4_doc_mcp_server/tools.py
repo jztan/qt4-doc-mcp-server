@@ -451,7 +451,8 @@ async def search_documentation(
     class references.  Optional FTS5 syntax: "quoted phrase",
     AND / OR / NOT, NEAR(a b), prefix*, and column filters title: / headings:.
     Read a result with read_documentation, passing its path.  For a
-    'Class::member' or 'Class member' query, the page documenting that member
+    'Class::member' or 'Class member' query (also 'QPainter draw text'), the
+    page documenting that member
     follows the class page, a base class's page for an inherited member, and
     has a 'fragment': pass it too, with section_only=True, to read just the
     member.  So does the page documenting a global function or macro named
