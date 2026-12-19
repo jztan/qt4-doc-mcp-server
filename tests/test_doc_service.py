@@ -636,6 +636,50 @@ def _qt_markdown(html: str) -> str:
     return to_markdown(main)
 
 
+def test_qt_summary_tables_are_lists() -> None:
+    """Qt's member summaries, property summaries (a list split into table
+    columns) and header table read as lists; Qt 4's spaced signatures
+    "f ( int x )" read "f(int x)", but "operator[] (" keeps a space so it
+    never reads as a Markdown link."""
+    page = (
+        "<html><head><title>QFoo Class | Qt Core 6.10.3</title></head><body>"
+        '<div class="content mainContent"><h1 class="title">QFoo Class</h1>'
+        '<div class="table"><table class="alignedsummary requisites" translate="no">'
+        '<tr><td class="memItemLeft rightAlign topAlign"> Header:</td>'
+        '<td class="memItemRight bottomAlign"> <span class="preprocessor">#include &lt;QFoo&gt;</span></td></tr>'
+        '<tr><td class="memItemLeft rightAlign topAlign"> Inherits:</td>'
+        '<td class="memItemRight bottomAlign"> <a href="qobject.html">QObject</a></td></tr>'
+        "</table></div>"
+        '<h2 id="properties">Properties</h2>'
+        '<div class="table"><table class="propsummary"><tr>'
+        '<td class="topAlign"><ul><li class="fn"><b><a href="qfoo.html#size-prop">size</a></b> : int</li></ul></td>'
+        '<td class="topAlign"><ul><li class="fn"><b><a href="qfoo.html#text-prop">text</a></b> : QString</li></ul></td>'
+        "</tr></table></div>"
+        '<h2 id="public-functions">Public Functions</h2>'
+        '<table class="alignedsummary">'
+        '<tr><td class="memItemLeft rightAlign topAlign"> </td><td class="memItemRight bottomAlign">'
+        '<b><a href="qfoo.html#QFoo">QFoo</a></b> ( QObject * <i>parent</i> = 0 )</td></tr>'
+        '<tr><td class="memItemLeft rightAlign topAlign"> bool </td><td class="memItemRight bottomAlign">'
+        '<b><a href="qfoo.html#operator-5b-5d">operator[]</a></b> ( <a href="qtglobal.html#uint-typedef">uint</a> '
+        "<i>i</i> ) const</td></tr></table>"
+        '<h3 class="fn"><a name="QFoo"></a>QFoo::QFoo ( QObject * <i>parent</i> = 0 )</h3><p>Makes one.</p>'
+        "</div></body></html>"
+    )
+    markdown = _qt_markdown(page)
+    assert "| --- |" not in markdown
+    assert "* **Header:** #include <QFoo>\n* **Inherits:** [QObject](qobject.html)" in markdown
+    assert (
+        "* **[size](qfoo.html#size-prop)** : int\n* **[text](qfoo.html#text-prop)** : QString"
+        in markdown
+    )
+    assert "* **[QFoo](qfoo.html#QFoo)**(QObject \\* *parent* = 0)" in markdown
+    assert (
+        "* bool **[operator[]](qfoo.html#operator-5b-5d)** ([uint](qtglobal.html#uint-typedef) *i*) const"
+        in markdown
+    )
+    assert "### QFoo::QFoo(QObject \\* *parent* = 0)" in markdown
+
+
 def test_qt4_qml_signatures_are_one_line() -> None:
     """A Qt 4 QML signature table reads as one line: the name in bold, the
     types keeping their links, the read-only and default labels after it."""

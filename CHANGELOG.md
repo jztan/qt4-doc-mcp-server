@@ -60,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rebuild the index, and warmup runs again
 
 ### Changed
+- Qt member summaries ("Public Functions", ...), property summaries and the
+  "Header: / Inherits:" table read as lists instead of Markdown tables with
+  an empty header row. The property summary, a list Qt splits into table
+  columns, was flattened into one table cell. Qt 4 signatures lose the
+  spaces inside their parentheses (`f(int x)`, not `f ( int x )`), in the
+  summaries and the member headings. A Qt 6 QWidget page is about 3,000
+  characters shorter
 - QML property, signal and method signatures read as one line instead of a
   one-cell Markdown table: `**text** : [string](qml-string.md)
   *(read-only)*`, keeping the type links, with Qt 4's `read-only` and

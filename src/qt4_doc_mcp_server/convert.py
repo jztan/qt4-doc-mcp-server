@@ -352,10 +352,23 @@ def tidy(root: Tag) -> None:
     """Rewrite markup that Markdown conversion renders badly, in place.
 
     Called on what is about to be converted (a page or a section), after its
-    links are normalized; indexed text is taken without it.  QML member
-    signature tables become one-line signatures.
+    links are normalized; indexed text is taken without it.  Member and
+    property summary tables become lists, the header and inheritance table a
+    list of "**Header:** ..." items, QML member signature tables one-line
+    signatures; signatures lose the spaces Qt 4 puts inside their
+    parentheses.
     """
     factory = BeautifulSoup("", "lxml")
+    for table in root.select("table.alignedsummary, table.propsummary"):
+        classes = table.get("class") or ()
+        if "requisites" in classes:
+            _tidy_requisites(table, factory)
+        elif "propsummary" in classes:
+            _tidy_property_summary(table, factory)
+        else:
+            _tidy_member_summary(table, factory)
+    for heading in root.select("h3.fn"):
+        _tidy_signature_spacing(heading)
     for table in root.select("div.qmlproto table.qmlname"):
         _tidy_qml_signature(table, factory)
 
@@ -399,6 +412,60 @@ def _move_children(source: Tag, target: Tag) -> None:
         target.append(child.extract())
 
 
+def _rows(table: Tag) -> list[Tag]:
+    return table.select(":scope > tr, :scope > tbody > tr")
+
+
+def _tidy_member_summary(table: Tag, factory: BeautifulSoup) -> None:
+    """Replace a member summary table with a list: each member's type, then
+    its linked name and parameters."""
+    items = factory.new_tag("ul")
+    for row in _rows(table):
+        cells = row.find_all("td", recursive=False)
+        if not cells:
+            continue
+        item = factory.new_tag("li")
+        for cell in cells:
+            if cell.get_text(strip=True) or cell.find(True):
+                if item.contents:
+                    item.append(" ")
+                _move_children(cell, item)
+        _tidy_signature_spacing(item)
+        if item.get_text(strip=True):
+            items.append(item)
+    _replace_table(table, [items])
+
+
+def _tidy_property_summary(table: Tag, factory: BeautifulSoup) -> None:
+    """Replace a property summary, a table whose cells each hold a list of
+    properties (columns of one list), with one list."""
+    items = factory.new_tag("ul")
+    for item in table.select("li"):
+        items.append(item.extract())
+    _replace_table(table, [items])
+
+
+def _tidy_requisites(table: Tag, factory: BeautifulSoup) -> None:
+    """Replace the header and inheritance table ("Header:", "Inherits:",
+    ...) with a list of the labels in bold, each followed by its value."""
+    items = factory.new_tag("ul")
+    for row in _rows(table):
+        cells = row.find_all("td", recursive=False)
+        if not cells:
+            continue
+        item = factory.new_tag("li")
+        if len(cells) > 1:
+            label = factory.new_tag("strong")
+            label.string = cells[0].get_text(" ", strip=True)
+            item.append(label)
+            item.append(" ")
+            cells = cells[1:]
+        for cell in cells:
+            _move_children(cell, item)
+        items.append(item)
+    _replace_table(table, [items])
+
+
 def _tidy_qml_signature(table: Tag, factory: BeautifulSoup) -> None:
     """Replace a QML member's signature table with one paragraph per row
     (a Qt 6 property group has several, after its "font group" heading
@@ -428,16 +495,25 @@ def _tidy_qml_signature(table: Tag, factory: BeautifulSoup) -> None:
 
 
 def _tidy_signature_spacing(paragraph: Tag) -> None:
-    """Collapse a signature's whitespace: "f ( real x, real y )" -> "f(real x, real y)"."""
+    """Collapse a signature's whitespace: "f ( real x, real y )" -> "f(real x, real y)".
+
+    "operator[] (" keeps its space: "[](uint)" would read as a Markdown link.
+    """
     strings = list(paragraph.find_all(string=True))
+    previous = ""
     for i, string in enumerate(strings):
         text = re.sub(r"\s+", " ", string.replace("\xa0", " "))
         text = re.sub(r"\s*\(\s*", "(", text)
         text = re.sub(r"\s*\)", ")", text)
         text = re.sub(r"\s+,", ",", text)
+        text = text.replace("](", "] (")
+        if text.startswith("(") and previous.endswith("]"):
+            text = " " + text
         if i == 0:
             text = text.lstrip()
         if i == len(strings) - 1:
             text = text.rstrip()
+        if text:
+            previous = text
         if text != string:
             string.replace_with(text)
