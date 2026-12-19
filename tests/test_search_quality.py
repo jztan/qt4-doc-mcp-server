@@ -239,6 +239,11 @@ def test_query_attempts_quote_plain_terms() -> None:
         ("update() QWidget", ("QWidget", "update")),
         ("Item anchors.fill", ("Item", "anchors.fill")),
         ("Item::anchors.fill", ("Item", "anchors.fill")),
+        ("QString operator+=", ("QString", "operator+=")),
+        ("QString::operator==()", ("QString", "operator==")),
+        ("QString::operator[]", ("QString", "operator[]")),
+        ("QFoo::operator()()", ("QFoo", "operator()")),
+        ("operator<< QDebug", ("QDebug", "operator<<")),
         ("QObject::", None),
         ("event loop", None),
         ("Drag Drop", None),
@@ -325,10 +330,18 @@ def test_page_kind(path: str, title: str, kind: str) -> None:
         ("Qt Namespace Reference", "qt"),
         ("Signals and Slots", "signals and slots"),
         ("Signals & Slots", "signals and slots"),
+        ("Model/View Programming", "model view programming"),
+        ("Animation: Basics Example", "animation basics example"),
+        ("Saving, Previewing and Printing Forms", "saving previewing and printing forms"),
+        ("Qt for Linux/X11 - Deployment", "qt for linux x11 deployment"),
+        ("QBluetoothServiceInfo::Alternative Class", "qbluetoothserviceinfo::alternative"),
+        ("How to Create Qt Plug-ins", "how to create qt plug-ins"),
+        ("C++ Classes", "c++ classes"),
     ],
 )
 def test_page_name(title: str, name: str) -> None:
-    """Entity names strip reference suffixes and treat '&' as 'and'."""
+    """Entity names strip reference suffixes and treat '&' as 'and'; a slash,
+    comma, single colon or lone dash separates words."""
     assert _page_name(title, KIND_PAGE) == name
 
 
@@ -622,6 +635,41 @@ def member_settings(tmp_path: Path) -> Settings:
         '<tr id="clicked-signal"><td><p><span class="name">clicked</span>(MouseEvent mouse)</p></td></tr>'
         '</table></div><div class="qmldoc"><p>The handler is onClicked.</p></div></div>',
     ))
+    # QML code names a member 'Type.member': an attached signal, an attached
+    # property, an enum value listed in a property's description (here after
+    # a mention under another property).
+    _write(root, "qml-component.html", _qt_page(
+        "Component QML Type",
+        '<ul><li><a href="qml-component.html#completed-signal">completed</a>()</li></ul>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname">'
+        '<tr id="completed-signal"><td><p><span class="name">completed</span>()</p></td></tr>'
+        '</table></div><div class="qmldoc"><p>Handled by Component.onCompleted.</p></div></div>',
+    ))
+    _write(root, "qml-layout.html", _qt_page(
+        "Layout QML Type",
+        '<ul><li><a href="qml-layout.html#fillWidth-attached-prop">Layout.fillWidth</a> : bool</li>'
+        '<li><a href="qml-layout.html#fillWidth-attached-prop">fillWidth</a> : bool</li></ul>',
+    ))
+    _write(root, "qml-text.html", _qt_page(
+        "QML Text Element",
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname"><tr><td><p>'
+        '<a name="elide-prop"></a><span class="name">elide</span> : enumeration</p></td></tr>'
+        '</table></div><div class="qmldoc"><p>Not with <tt>Text.WordWrap</tt>.</p></div></div>'
+        '<div class="qmlitem"><div class="qmlproto"><table class="qmlname">'
+        '<tr id="wrapMode-prop"><td><p><span class="name">wrapMode</span> : enumeration</p></td></tr>'
+        '</table></div><div class="qmldoc"><ul><li>Text.NoWrap - no wrapping</li>'
+        "<li>Text.WordWrap - on word boundaries</li></ul>"
+        "<p>Like Font.Bold, Text.wrap() is no value.</p></div></div>",
+    ))
+    # Operators are linked by name ('operator+=') to an encoded anchor.
+    _write(root, "qstring.html", _qt_page(
+        "QString Class Reference",
+        '<ul><li><a href="qstring.html#operator-2b-eq">operator+=</a>(const QString &amp;)</li>'
+        '<li><a href="qstring.html#operator-5b-5d">operator[]</a>(int)</li></ul>'
+        '<h3 class="fn" id="operator-2b-eq">QString &amp;QString::operator+= (const QString &amp;)</h3>'
+        "<p>Appends.</p>"
+        '<h3 class="fn" id="operator-5b-5d">QCharRef QString::operator[] (int)</h3><p>Indexes.</p>',
+    ))
     # Enum values are rows of the enum's value table.  Qt 4 also has a QML
     # Qt element named Qt, which documents no AlignLeft.
     _write(root, "qml-qt.html", _qt_page(
@@ -652,6 +700,12 @@ def member_settings(tmp_path: Path) -> Settings:
         ("MouseArea onClicked", "qml-mousearea.md", "#clicked-signal"),
         ("MouseArea::onClicked", "qml-mousearea.md", "#clicked-signal"),
         ("TextInput onTextChanged", "qml-textinput.md", "#text-prop"),
+        ("Component.onCompleted", "qml-component.md", "#completed-signal"),
+        ("Layout.fillWidth", "qml-layout.md", "#fillWidth-attached-prop"),
+        ("Text.WordWrap", "qml-text.md", "#wrapMode-prop"),
+        ("Text.NoWrap", "qml-text.md", "#wrapMode-prop"),
+        ("QString operator+=", "qstring.md", "#operator-2b-eq"),
+        ("QString::operator[]()", "qstring.md", "#operator-5b-5d"),
         ("QML ListView currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("QML ListView::currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("ListView section.property", "qml-listview.md", "#section.property-prop"),
@@ -664,8 +718,10 @@ async def test_qml_member_queries_carry_the_member_fragment(
     """A "QML" prefix and a grouped property ('anchors.fill') still name a
     QML type's member; a grouped property with no link of its own is found
     by its group; a Qt 5/6 signal handler ('onClicked') names its signal,
-    and a property change handler ('onTextChanged') its property; an enum
-    value ('Qt::AlignLeft') is found under its enum, and its page leads
+    and a property change handler ('onTextChanged') its property; QML code's
+    'Component.onCompleted' names a member, as 'Text.WordWrap' names the
+    property its description lists that value under; an operator is a member
+    ('QString operator+='); an enum value ('Qt::AlignLeft') is found under its enum, and its page leads
     another page of the same name that does not document it (Qt 4's QML Qt
     element)."""
     result = await search_documentation(query=query)
@@ -873,6 +929,36 @@ async def test_class_and_member_words_carry_the_member_fragment(
     inherited = await _fragments("QTcpSocket readyRead")
     assert inherited["qtcpsocket.md"] is None
     assert inherited["qiodevice.md"] == "#readyRead"
+
+
+def test_qml_enum_values_name_only_the_page_type(member_settings: Settings) -> None:
+    """Only the page's own type's capitalized names are its values."""
+    with closing(search_module._open_read_only(member_settings.index_db_path)) as con:
+        doc = con.execute("SELECT rowid FROM docs WHERE path = 'qml-text.md'").fetchone()[0]
+        rows = con.execute(
+            "SELECT name, target FROM anchors WHERE doc = ? AND name IN "
+            "('NoWrap', 'WordWrap', 'Bold', 'wrap') ORDER BY name",
+            (doc,),
+        ).fetchall()
+    assert rows == [("NoWrap", "wrapMode-prop"), ("WordWrap", "wrapMode-prop")]
+
+
+def test_punctuated_title_is_an_exact_name(tmp_path: Path) -> None:
+    """A title's slash or colon need not be typed: 'model view programming'
+    finds "Model/View Programming" before pages repeating the words."""
+    root = tmp_path / "docs"
+    _write(root, "model-view-programming.html", _qt_page(
+        "Model/View Programming", "<p>" + "An introduction to the architecture. " * 200 + "</p>",
+    ))
+    _write(root, "sql-model-view.html", _qt_page(
+        "Model View Programming with SQL", "<p>Model view programming with SQL.</p>",
+    ))
+    _write(root, "animation.html", _qt_page("Animation: Basics Example", "<p>Moves.</p>"))
+    db = tmp_path / "fts.sqlite"
+    build_index(db, root)
+    assert _paths(db, "model view programming")[0] == "model-view-programming.md"
+    assert _paths(db, "Model/View Programming")[0] == "model-view-programming.md"
+    assert _paths(db, "animation basics example")[0] == "animation.md"
 
 
 def test_enum_values_follow_only_an_enum_heading(member_settings: Settings) -> None:

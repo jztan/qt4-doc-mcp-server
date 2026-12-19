@@ -106,8 +106,9 @@ _MEMBER_LIST_TITLE_RE = re.compile(r"^List of All Members\b", re.IGNORECASE)
 # Qt 4's index of every class's functions (functions.html).
 _MEMBER_INDEX_TITLE_RE = re.compile(r"^All Functions$", re.IGNORECASE)
 _EXAMPLE_FILE_TITLE_RE = re.compile(r"\bExample File$", re.IGNORECASE)
-# A member name: a word, or a QML grouped property ('anchors.fill').
-_MEMBER_NAME = r"\w+(?:\.\w+)*"
+# A member name: a word, a QML grouped property ('anchors.fill'), or a C++
+# operator ('operator+=', 'operator()', 'operator[]').
+_MEMBER_NAME = r"(?:operator(?:\(\)|\[\]|[^\w\s()\[\]]+)|\w+(?:\.\w+)*)"
 # A two-word query ('QWidget setGeometry', 'update() QWidget', 'Item anchors.fill').
 _TWO_WORD_QUERY_RE = re.compile(
     rf"\s*({_MEMBER_NAME})(?:\(\))?\s+({_MEMBER_NAME})(?:\(\))?\s*"
@@ -134,6 +135,10 @@ _HANDLER_RE = re.compile(r"(?<![\w.])on([A-Z])(?=\w)")
 # change, documented as the property ('#text-prop').
 _CHANGE_HANDLER_RE = re.compile(r"(?<![\w.])on([A-Z])(\w*?)Changed(?!\w)")
 
+# A QML member as QML code writes it: 'Component.onCompleted',
+# 'Layout.fillWidth', 'Text.WordWrap'.
+_QML_DOTTED_RE = re.compile(r"^([A-Z]\w*)\.(\w+(?:\.\w+)*)(?:\(\))?$")
+
 # Queries containing any of these are treated as deliberate FTS5 syntax.
 _ADVANCED_QUERY_RE = re.compile(
     r'"|\*|\^|[(){}]|\b(?:AND|OR|NOT|NEAR)\b|\b(?:title|headings|body)\s*:'
@@ -141,6 +146,9 @@ _ADVANCED_QUERY_RE = re.compile(
 _TERM_RE = re.compile(r"\w+")
 _WORD_RE = re.compile(r"^\w+$")
 _MEMBER_NAME_RE = re.compile(rf"^{_MEMBER_NAME}$")
+# What separates words in a name (see _name_key).
+_NAME_SEPARATOR_RE = re.compile(r"[/,]|(?<!:):(?!:)")
+_NAME_DASHES = {"-", "\u2013", "\u2014"}
 
 
 @dataclass
@@ -181,8 +189,8 @@ def _extract_anchors(soup: BeautifulSoup, page_path: str) -> List[Tuple[str, str
     page_path is the page's root-relative HTML path.  page is None for an
     anchor on the page itself, or the root-relative HTML path of the page a
     link leads to.  Only single-word anchors are kept, and links whose
-    text is a member name (a word, or a dotted 'anchors.fill'), and only
-    links to HTML pages: a member list may also link a source file.
+    text is a member name (a word, a dotted 'anchors.fill' or an operator),
+    and only links to HTML pages: a member list may also link a source file.
     """
     rows: dict[Tuple[str, str | None, str], None] = {}
     for el in soup.find_all(True):
@@ -212,11 +220,12 @@ def _member_anchors(soup: BeautifulSoup) -> set[tuple[str, str]]:
     another member's anchor, beyond its own anchors and links.
 
     An enum's values, rows of its value table ("Qt::AlignLeft"), are
-    documented under the enum's anchor ('#AlignmentFlag-enum').  A
-    'Class::member' query naming one gets that anchor as its fragment (see
-    _member_fragment).
+    documented under the enum's anchor ('#AlignmentFlag-enum'), and a QML
+    type's enum values ("Text.WordWrap") under the member whose description
+    lists them ('#wrapMode-prop').  A 'Class::member' query naming one gets
+    that anchor as its fragment (see _member_fragment).
     """
-    found: set[tuple[str, str]] = set()
+    found = _qml_enum_values(soup)
     for table in soup.select("table.valuelist"):
         heading = table.find_previous("h3")
         if heading is None:
@@ -232,6 +241,38 @@ def _member_anchors(soup: BeautifulSoup) -> set[tuple[str, str]]:
                 if sep and re.fullmatch(r"\w+", value):
                     found.add((value, anchor))
     return found
+
+
+def _qml_enum_values(soup: BeautifulSoup) -> set[tuple[str, str]]:
+    """Return (value, anchor) for each "Type.Value" a QML type's member
+    descriptions name, Type being the page's type.  A value is placed under
+    the member whose list item or table row starts with it, else under the
+    first member mentioning it."""
+    items = soup.select("div.qmlitem")
+    heading = soup.find("h1")
+    if not items or heading is None:
+        return set()
+    qml_type = _entity_name(heading.get_text(" ", strip=True))
+    if not re.fullmatch(r"[A-Z]\w*", qml_type):
+        return set()
+    value_re = re.compile(rf"(?<![\w.]){qml_type}\.([A-Z]\w*)(?![\w.(])")
+    defined: dict[str, str] = {}
+    mentioned: dict[str, str] = {}
+    for item in items:
+        proto, doc = item.select_one("div.qmlproto"), item.select_one("div.qmldoc")
+        if proto is None or doc is None:
+            continue
+        named = proto.find(id=True) or proto.find("a", attrs={"name": True})
+        anchor = named and (named.get("id") or named.get("name"))
+        if not isinstance(anchor, str):
+            continue
+        for entry in doc.find_all(["li", "td", "dt"]):
+            value = value_re.match(entry.get_text(" ", strip=True))
+            if value:
+                defined.setdefault(value.group(1), anchor)
+        for value in value_re.finditer(doc.get_text(" ")):
+            mentioned.setdefault(value.group(1), anchor)
+    return set({**mentioned, **defined}.items())
 
 
 def _extract_text_content(html: str | BeautifulSoup) -> Tuple[str, str, str]:
@@ -317,8 +358,16 @@ def _page_kind(document_path: str, title: str) -> str:
 
 
 def _name_key(text: str) -> str:
-    """Normalize a title or query for exact-name comparison ("&" == "and")."""
-    return " ".join(text.replace("&", " and ").split()).casefold()
+    """Normalize a title or query for exact-name comparison.
+
+    "&" is "and"; a slash, comma or single colon separates words, as does a
+    dash on its own: "Model/View Programming" and "Animation: Basics
+    Example" match "model view programming" and "animation basics example".
+    '::', '.', '+' and a hyphen within a word are kept ('QFoo::Bar',
+    'exvec.h', 'C++', 'plug-in').
+    """
+    text = _NAME_SEPARATOR_RE.sub(" ", text.replace("&", " and "))
+    return " ".join(w for w in text.split() if w not in _NAME_DASHES).casefold()
 
 
 def _entity_name(text: str) -> str:
@@ -343,12 +392,18 @@ def _query_names(query: str) -> list[str]:
     Item" names the Item QML type.  A QML signal handler also names its
     signal: "MouseArea onClicked" names MouseArea's clicked signal.  A
     property change handler names the property after its change signal:
-    "TextInput onTextChanged" names textChanged, then the text property.
+    "TextInput onTextChanged" names textChanged, then the text property.  A
+    dotted name as QML code writes it ("Component.onCompleted") names the
+    type's member.
     """
     names = [_entity_name(query)]
     qml = _QML_PREFIX_RE.sub("", query)
     if qml != query and not _QT4_QML_TITLE_RE.match(query):
         names.append(qml)
+    for name in list(names):
+        dotted = _QML_DOTTED_RE.match(name.strip())
+        if dotted:
+            names.append(f"{dotted.group(1)}::{dotted.group(2)}")
     for name in list(names):
         signal = _HANDLER_RE.sub(lambda m: m.group(1).lower(), name)
         prop = _CHANGE_HANDLER_RE.sub(lambda m: m.group(1).lower() + m.group(2), name)

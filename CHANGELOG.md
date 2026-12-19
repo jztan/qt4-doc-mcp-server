@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- A QML member written as QML code writes it is found on its type's page:
+  `Component.onCompleted` gives `#completed-signal`, `Layout.fillWidth`
+  `#fillWidth-attached-prop`, and an enum value listed in a property's
+  description, `Text.WordWrap`, that property (`#wrapMode-prop`)
+- C++ operators are members: `QString operator+=` and
+  `QString::operator[]` give the operator's `fragment` (`#operator-2b-eq`)
+- A title's slash, comma, single colon or lone dash need not be typed for an
+  exact match: `model view programming` finds "Model/View Programming"
+  first, and `animation basics example` "Animation: Basics Example"
 - A search result for a class page that inherits the queried member names
   the page documenting it: `QPushButton clicked` gives `qpushbutton.md` with
   `inherited_from: "qtwidgets/qabstractbutton.md#clicked"`, for Qt and QML
