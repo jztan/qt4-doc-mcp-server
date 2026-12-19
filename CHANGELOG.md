@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- A member query may be a pasted signature with a return type (`void
+  QWidget::resize(int w, int h)`) or add a kind word (`QObject destroyed
+  signal`, `QWidget windowTitle property`); `QObject constructor` and
+  `QObject destructor` name the constructor and destructor
+- Destructors are members: `QObject::~QObject` gives `#dtor.QObject`
 - A member may be spelled as words after or before its class: `QPainter
   draw text` gives `qpainter.md#drawText` first, and `QWidget set window
   title` the member setWindowTitle, when the index documents that member

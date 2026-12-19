@@ -244,6 +244,17 @@ def test_query_attempts_quote_plain_terms() -> None:
         ("QString::operator[]", ("QString", "operator[]")),
         ("QFoo::operator()()", ("QFoo", "operator()")),
         ("operator<< QDebug", ("QDebug", "operator<<")),
+        ("void QWidget::resize(int w, int h)", ("QWidget", "resize")),
+        ("const QString &QString::arg(const QString &a)", ("QString", "arg")),
+        ("QList<T>::append", ("QList", "append")),
+        ("QCborArray::Iterator::operator->", ("QCborArray::Iterator", "operator->")),
+        ("QObject::~QObject", ("QObject", "~QObject")),
+        ("void QWidget::setFocus(Qt::FocusReason reason)", ("QWidget", "setFocus")),
+        ("QWidget::setWindowFlags(Qt::WindowFlags f = Qt::Widget)", ("QWidget", "setWindowFlags")),
+        ("QList<QPair<int, int> >::append", ("QList", "append")),
+        ("QMap<QString, Qt::Key>::insert", ("QMap", "insert")),
+        ("QFoo::operator()(int)", ("QFoo", "operator()")),
+        ("QDebug::operator<<(const QString &s)", ("QDebug", "operator<<")),
         ("QObject::", None),
         ("event loop", None),
         ("Drag Drop", None),
@@ -557,7 +568,9 @@ def member_settings(tmp_path: Path) -> Settings:
         "QWidget Class Reference",
         '<p>Use <a href="qwidget.html#geometry-prop">setGeometry</a>() to move it.</p>'
         '<h3 class="fn"><a name="geometry-prop"></a>geometry : QRect</h3><p>Geometry.</p>'
-        '<h3 class="fn"><a name="update"></a>void QWidget::update ()</h3><p>Repaints.</p>',
+        '<h3 class="fn"><a name="update"></a>void QWidget::update ()</h3><p>Repaints.</p>'
+        '<p><a href="qwidget.html#dtor.QWidget">~QWidget</a>() destroys it.</p>'
+        '<h3 class="fn"><a name="dtor.QWidget"></a>QWidget::~QWidget ()</h3><p>Destroys.</p>',
     ))
     _write(root, "qiodevice.html", _qt_page(
         "QIODevice Class Reference",
@@ -677,6 +690,7 @@ def member_settings(tmp_path: Path) -> Settings:
     ))
     _write(root, "qt.html", _qt_page(
         "Qt Namespace",
+        '<ul><li>enum <a href="qt.html#AlignmentFlag-enum">AlignmentFlag</a></li></ul>'
         '<h3 class="flags"><a name="AlignmentFlag-enum"></a>enum Qt::AlignmentFlag</h3>'
         '<table class="valuelist"><tr><th>Constant</th><th>Value</th></tr>'
         "<tr><td><tt>Qt::AlignLeft</tt></td><td><tt>0x0001</tt></td></tr>"
@@ -708,6 +722,11 @@ def member_settings(tmp_path: Path) -> Settings:
         ("QString::operator[]()", "qstring.md", "#operator-5b-5d"),
         ("QWidget set geometry", "qwidget.md", "#geometry-prop"),
         ("set geometry QWidget", "qwidget.md", "#geometry-prop"),
+        ("void QWidget::update()", "qwidget.md", "#update"),
+        ("QWidget update slot", "qwidget.md", "#update"),
+        ("QWidget::~QWidget", "qwidget.md", "#dtor.QWidget"),
+        ("QWidget destructor", "qwidget.md", "#dtor.QWidget"),
+        ("Qt AlignmentFlag enum", "qt.md", "#AlignmentFlag-enum"),
         ("QML ListView currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("QML ListView::currentIndex", "qml-listview.md", "#currentIndex-prop"),
         ("ListView section.property", "qml-listview.md", "#section.property-prop"),
@@ -724,9 +743,11 @@ async def test_qml_member_queries_carry_the_member_fragment(
     'Component.onCompleted' names a member, as 'Text.WordWrap' names the
     property its description lists that value under; an operator is a member
     ('QString operator+='), as is one spelled as words ('QWidget set
-    geometry'); an enum value ('Qt::AlignLeft') is found under its enum, and its page leads
-    another page of the same name that does not document it (Qt 4's QML Qt
-    element)."""
+    geometry'), with a return type ('void QWidget::update()') or a kind
+    word ('QWidget update slot'), and a destructor ('QWidget::~QWidget',
+    'QWidget destructor'); an enum value ('Qt::AlignLeft') is found under
+    its enum, and its page leads another page of the same name that does
+    not document it (Qt 4's QML Qt element)."""
     result = await search_documentation(query=query)
     first = result["results"][0]
     assert (first["path"], first.get("fragment")) == (path, fragment)
@@ -771,6 +792,11 @@ async def test_inherited_member_page_follows_the_class_page(member_settings: Set
     assert [(r["path"], r.get("inherited_from")) for r in limited] == [
         ("qpushbutton.md", "qabstractbutton.md#clicked"),
     ]
+    # An inherited member with a kind word.
+    first = (await search_documentation(query="QTcpSocket readyRead signal"))["results"][0]
+    assert (first["path"], first.get("inherited_from")) == (
+        "qtcpsocket.md", "qiodevice.md#readyRead",
+    )
     # An inherited member spelled as words.
     first = (await search_documentation(query="QTcpSocket ready read"))["results"][0]
     assert (first["path"], first.get("inherited_from")) == (
@@ -976,6 +1002,26 @@ def test_enum_values_follow_only_an_enum_heading(member_settings: Settings) -> N
             "SELECT name, target FROM anchors WHERE name IN ('AlignLeft', 'WhiteSpaceNormal')"
         ).fetchall()
     assert rows == [("AlignLeft", "AlignmentFlag-enum")]
+
+
+def test_without_kind_words() -> None:
+    """A kind word before or after a member's name is dropped; a class's
+    constructor and destructor are its members."""
+    without = search_module._without_kind_words
+    assert without("QObject destroyed signal") == ["QObject::destroyed"]
+    assert without("signal QObject destroyed") == ["QObject::destroyed"]
+    assert without("QWidget windowTitle property") == ["QWidget::windowTitle"]
+    # The kind word makes a capitalized word a member: a Qt enum.
+    assert without("QAbstractSocket SocketState enum") == ["QAbstractSocket::SocketState"]
+    assert without("destroyed QObject signal") == ["destroyed QObject"]
+    assert without("QPainter draw text function") == ["QPainter draw text"]
+    assert without("QObject constructor") == ["QObject::QObject"]
+    assert without("QObject destructor") == ["QObject::~QObject"]
+    # A nested class's constructor and destructor are named after its last part.
+    assert without("QCborArray::Iterator destructor") == ["QCborArray::Iterator::~Iterator"]
+    assert without("QFoo::Bar constructor") == ["QFoo::Bar::Bar"]
+    assert without("QAbstractButton signals") == []
+    assert without("QObject signal") == []
 
 
 def test_spelled_members() -> None:

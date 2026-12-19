@@ -106,9 +106,10 @@ _MEMBER_LIST_TITLE_RE = re.compile(r"^List of All Members\b", re.IGNORECASE)
 # Qt 4's index of every class's functions (functions.html).
 _MEMBER_INDEX_TITLE_RE = re.compile(r"^All Functions$", re.IGNORECASE)
 _EXAMPLE_FILE_TITLE_RE = re.compile(r"\bExample File$", re.IGNORECASE)
-# A member name: a word, a QML grouped property ('anchors.fill'), or a C++
-# operator ('operator+=', 'operator()', 'operator[]').
-_MEMBER_NAME = r"(?:operator(?:\(\)|\[\]|[^\w\s()\[\]]+)|\w+(?:\.\w+)*)"
+# A member name: a word, a QML grouped property ('anchors.fill'), a C++
+# operator ('operator+=', 'operator()', 'operator[]') or destructor
+# ('~QObject').
+_MEMBER_NAME = r"(?:operator(?:\(\)|\[\]|[^\w\s()\[\]]+)|~\w+|\w+(?:\.\w+)*)"
 # A two-word query ('QWidget setGeometry', 'update() QWidget', 'Item anchors.fill').
 _TWO_WORD_QUERY_RE = re.compile(
     rf"\s*({_MEMBER_NAME})(?:\(\))?\s+({_MEMBER_NAME})(?:\(\))?\s*"
@@ -149,6 +150,16 @@ _MEMBER_NAME_RE = re.compile(rf"^{_MEMBER_NAME}$")
 # A member spelled as lower-case words after or before its class
 # ('QPainter draw text'), of at most this many words.
 _MAX_SPELLED_WORDS = 4
+# Words a query may add to a member's name: 'QObject destroyed signal'.
+_MEMBER_KIND_WORDS = {"signal", "slot", "property", "function", "method", "enum", "member"}
+# The class in what precedes a qualified member's '::': the last name, after
+# a return type and without template arguments ('const QString &QString',
+# 'QList<T>', 'QCborArray::Iterator').
+_QUALIFIED_OWNER_RE = re.compile(r"(\w+(?:::\w+)*)\s*$")
+_TEMPLATE_ARGS_RE = re.compile(r"(?<!operator)<[^<>]*>")
+# Where a signature's parameter list opens: the first '(' that is not an
+# operator's name ('operator()').
+_PARAMETER_LIST_RE = re.compile(r"(?<!operator)\(")
 _SPELLED_WORD_RE = re.compile(r"^[a-z][a-z0-9]*$")
 # What separates words in a name (see _name_key).
 _NAME_SEPARATOR_RE = re.compile(r"[/,]|(?<!:):(?!:)")
@@ -193,8 +204,9 @@ def _extract_anchors(soup: BeautifulSoup, page_path: str) -> List[Tuple[str, str
     page_path is the page's root-relative HTML path.  page is None for an
     anchor on the page itself, or the root-relative HTML path of the page a
     link leads to.  Only single-word anchors are kept, and links whose
-    text is a member name (a word, a dotted 'anchors.fill' or an operator),
-    and only links to HTML pages: a member list may also link a source file.
+    text is a member name (a word, a dotted 'anchors.fill', an operator or a
+    destructor), and only links to HTML pages: a member list may also link a
+    source file.
     """
     rows: dict[Tuple[str, str | None, str], None] = {}
     for el in soup.find_all(True):
@@ -711,10 +723,19 @@ def class_and_member(query: str) -> tuple[str, str] | None:
     as 'event loop' or 'Drag Drop' do not fit that shape.  The shape alone
     is not proof (see _member_query).
     """
-    owner, sep, rest = query.rpartition("::")
+    # A pasted signature's parameters and template arguments may hold '::'
+    # of their own ('setFocus(Qt::FocusReason)', 'QMap<QString, Qt::Key>').
+    head = _PARAMETER_LIST_RE.split(query, maxsplit=1)[0]
+    while True:
+        stripped = _TEMPLATE_ARGS_RE.sub("", head)
+        if stripped == head:
+            break
+        head = stripped
+    owner, sep, rest = head.rpartition("::")
     if sep:
         member = re.match(rf"\s*({_MEMBER_NAME})", rest)
-        return (owner.strip(), member.group(1)) if member else None
+        cls = _QUALIFIED_OWNER_RE.search(owner)
+        return (cls.group(1), member.group(1)) if member and cls else None
     words = _TWO_WORD_QUERY_RE.fullmatch(query)
     if not words:
         return None
@@ -744,9 +765,12 @@ def _member_query(
     (None, {}, {}).
     """
     plain = query.replace('"', " ").strip()
-    # The names the query may give too: "QML ListView currentIndex" names
-    # ListView's member (see _query_names).
-    variants = dict.fromkeys([plain, *_query_names(plain)])
+    # The names the query may give, also without a kind word: "QML ListView
+    # currentIndex" names ListView's member (see _query_names), as does
+    # "QObject destroyed signal" QObject's.
+    variants = []
+    for base in [plain, *_without_kind_words(plain)]:
+        variants.extend([base, *_query_names(base)])
     named_pairs = [named for named in map(class_and_member, variants) if named]
     first = named_pairs[0] if named_pairs else None
     for named in dict.fromkeys(named_pairs + _spelled_members(plain)):
@@ -756,6 +780,36 @@ def _member_query(
     if first and "::" in query:
         return first, {}, {}
     return None, {}, {}
+
+
+def _without_kind_words(query: str) -> List[str]:
+    """Return a query naming a member without the kind word it adds:
+    'QObject destroyed signal' and 'signal QObject destroyed' give 'QObject
+    destroyed'; 'QObject constructor' gives 'QObject::QObject' and 'QObject
+    destructor' 'QObject::~QObject'."""
+    words = query.split()
+    if len(words) == 2 and words[0][:1].isupper() and words[1].lower() in (
+        "constructor", "destructor",
+    ):
+        cls = words[0].removesuffix("()")
+        tilde = "~" if words[1].lower() == "destructor" else ""
+        return [f"{cls}::{tilde}{cls.rpartition('::')[2]}"]
+    if len(words) < 3:
+        return []
+    found = []
+    for rest in (
+        words[:-1] if words[-1].lower() in _MEMBER_KIND_WORDS else None,
+        words[1:] if words[0].lower() in _MEMBER_KIND_WORDS else None,
+    ):
+        if rest is None:
+            continue
+        # The kind word says the other word is a member, whatever its case
+        # ('QAbstractSocket SocketState enum').
+        if len(rest) == 2 and rest[0][:1].isupper() and "::" not in rest[1]:
+            found.append(f"{rest[0]}::{rest[1]}")
+        else:
+            found.append(" ".join(rest))
+    return found
 
 
 def _spelled_members(query: str) -> List[tuple[str, str]]:

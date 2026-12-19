@@ -166,7 +166,7 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 | `path` | string | Root-relative local documentation path |
 | `section` | string | Top-level directory of the page (`root` for pages at the documentation root), e.g. `qtcore` or `qtnetwork` |
 | `page_type` | string | `page`, `members`, `obsolete`, `compat`, `member-index` (Qt 4's All Functions) or `source` |
-| `fragment` | string | Only for a `Class::member` or `Class member` query (`QWidget setGeometry`; for QML also `QML ListView currentIndex`, a grouped property, `Item anchors.fill`, and a signal handler, `MouseArea onClicked`, a property change handler, `TextInput onTextChanged`, or a dotted name as QML code writes it, `Component.onCompleted`, `Layout.fillWidth`, or an enum value, `Text.WordWrap`, under the property listing it; for an operator, `QString operator+=`; for a member spelled as words, `QPainter draw text`; for a Qt enum value, `Qt::AlignLeft`, the enum's anchor), on the class page or, for an inherited member, the base class page that documents the member: the member's anchor (e.g. `#setGeometry`, or `#geometry-prop` for a property access function). Also for a one-word query naming a global function or macro (`qobject_cast`, `Q_OBJECT`), on the page documenting it. Pass it to `read_documentation` with `section_only=true` |
+| `fragment` | string | Only for a member or symbol query (see **Member Queries** below): the member's anchor on the page documenting it, the class page or, for an inherited member, the base class page (e.g. `#setGeometry`, or `#geometry-prop` for a property access function). Pass it to `read_documentation` with `section_only=true` |
 | `inherited_from` | string | Only on a class page for a member query whose member the class inherits (`QPushButton clicked`): the path and fragment of the page documenting it, e.g. `qtwidgets/qabstractbutton.md#clicked`, as its member list links it. Pass it to `read_documentation` as `path` with `section_only=true`; that page is usually the next result, but may be cut by `limit` or `scope` |
 | `score` | float | Kind-weighted BM25 relevance score (higher = more relevant) |
 | `context` | string | Snippet with `<b>` tags highlighting matches |
@@ -236,6 +236,27 @@ Full-text search across the active local Qt documentation set using SQLite FTS5.
 - Column filters: `title:QObject`, `headings:readyRead`
 - Queries using this syntax run as written; if one does not parse, it is
   retried as plain terms
+
+**Member Queries:**
+
+These queries give the page documenting the member a `fragment`:
+- `Class::member` or `Class member`, in either order: `QWidget::setGeometry`,
+  `QWidget setGeometry`
+- A pasted signature: `void QWidget::resize(int w, int h)`, `QList<T>::append`
+- A kind word added: `QObject destroyed signal`, `QAbstractSocket SocketState enum`
+- A member spelled as words: `QPainter draw text` (`drawText`)
+- An operator or destructor: `QString operator+=`, `QString::operator[]`,
+  `QObject::~QObject`, `QObject destructor`
+- A Qt enum value, given the enum's anchor: `Qt::AlignLeft` (`#AlignmentFlag-enum`)
+- A QML member: `QML ListView currentIndex`; a grouped property,
+  `Item anchors.fill`; a signal handler, `MouseArea onClicked`; a property
+  change handler, `TextInput onTextChanged`; a dotted name as QML code writes
+  it, `Component.onCompleted`, `Layout.fillWidth`; an enum value,
+  `Text.WordWrap`, under the property listing it
+- A one-word query naming a global function or macro: `qobject_cast`,
+  `Q_OBJECT`
+
+A class page that inherits the member gets `inherited_from` instead.
 
 **Result Ordering:**
 - Pages whose title names exactly the query (`QObject` → *QObject Class
