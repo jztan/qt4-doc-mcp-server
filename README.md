@@ -333,7 +333,7 @@ The server provides **2 MCP tools** for working with the active local Qt documen
    - Fragment extraction (`#details`, `#public-functions`)
    - Pagination with `start_index` and `max_length`
    - Section-only mode for targeted content
-   - Returns Markdown with normalized links and GFDL attribution
+   - Returns Markdown with normalized links, and the GFDL notice beside it
 
 2. **`search_documentation`** - Full-text search across the active Qt documentation set
    - SQLite FTS5 with BM25 relevance ranking

@@ -5,7 +5,7 @@ import pytest
 
 from mcp.server.fastmcp.exceptions import ToolError
 
-from qt4_doc_mcp_server.cache import LRUCache, md_store_meta_path, md_store_path
+from qt4_doc_mcp_server.cache import LRUCache, md_store_meta_path, md_store_path, md_store_read
 from qt4_doc_mcp_server.config import Settings, ensure_dirs, markdown_cache_dir
 from qt4_doc_mcp_server.doc_service import get_markdown_for_path
 from qt4_doc_mcp_server.errors import FragmentNotFoundError
@@ -278,6 +278,7 @@ def test_read_documentation_pagination_with_start_index(tmp_path: Path) -> None:
           <p>First paragraph.</p>
           <p>Second paragraph.</p>
           <p>Third paragraph.</p>
+          <p>Fourth paragraph, long enough for two full pages of fifty characters.</p>
         </div>
       </body>
     </html>
@@ -419,3 +420,47 @@ def test_read_documentation_reports_a_missing_fragment(overload_settings: Settin
         )
     whole = asyncio.run(read_documentation("qoverloads.md", fragment="#nosuch"))
     assert "Qt 4 first connect" in whole["markdown"]
+
+
+QT_ATTRIBUTION = "Content © The Qt Company Ltd. and contributors — GNU Free Documentation License 1.3"
+
+
+def test_pages_carry_the_attribution_beside_the_markdown(sample_settings: Settings) -> None:
+    """A page has the Qt license notice, returned beside its Markdown, not in it."""
+    doc = get_markdown_for_path(_document_path(), sample_settings, None)
+    assert doc.attribution == QT_ATTRIBUTION
+    assert "Qt Company" not in doc.markdown
+    section = get_markdown_for_path(
+        _document_path(), sample_settings, None, fragment="#section", section_only=True
+    )
+    assert section.attribution == QT_ATTRIBUTION
+    assert "Qt Company" not in section.markdown
+    configure_from_settings(sample_settings)
+    result = asyncio.run(read_documentation(_document_path()))
+    assert result["attribution"] == QT_ATTRIBUTION
+    assert "Qt Company" not in result["markdown"]
+
+
+def test_cached_pages_keep_their_attribution(sample_settings: Settings) -> None:
+    """The Markdown store keeps each page's notice."""
+    get_markdown_for_path(_document_path(), sample_settings, None)
+    stored = md_store_read(markdown_cache_dir(sample_settings), _document_path())
+    assert stored is not None and stored.attribution == QT_ATTRIBUTION
+
+
+def test_cache_entries_without_attribution_are_converted_again(
+    sample_settings: Settings,
+) -> None:
+    """Entries stored with the notice in their Markdown are converted again."""
+    path = _document_path()
+    cache_dir = markdown_cache_dir(sample_settings)
+    get_markdown_for_path(path, sample_settings, None)
+    md_store_path(cache_dir, path).write_text(
+        "Old\n\n---\n" + QT_ATTRIBUTION, encoding="utf-8"
+    )
+    md_store_meta_path(cache_dir, path).write_text(
+        '{"title": "Sample Title", "links": []}', encoding="utf-8"
+    )
+    assert md_store_read(cache_dir, path) is None
+    doc = get_markdown_for_path(path, sample_settings, None)
+    assert "Qt Company" not in doc.markdown

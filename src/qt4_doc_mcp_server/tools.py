@@ -72,14 +72,14 @@ def _format_result(doc: CachedDoc, *, start_index: int | None, max_length: int |
             markdown = markdown[start:]
             truncated = start > 0
     
-    clean_attr = "Content © The Qt Company Ltd. and contributors — GNU Free Documentation License 1.3"
     result = {
         "title": doc.title,
         "path": doc.path,
         "markdown": markdown,
-        "attribution": clean_attr,
         "links": [dict(link) for link in doc.links],
     }
+    if doc.attribution:
+        result["attribution"] = doc.attribution
     
     # Add pagination metadata when content is truncated
     if truncated or start_index is not None or max_length is not None:

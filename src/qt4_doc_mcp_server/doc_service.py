@@ -15,14 +15,10 @@ from .errors import (
 from .fetcher import canonicalize_path, load_html, path_to_local_path
 
 
+# The license notice returned beside each page's Markdown.
 ATTRIBUTION = (
-    "\n\n---\n"
     "Content © The Qt Company Ltd. and contributors — GNU Free Documentation License 1.3"
 )
-
-
-def _append_attribution(markdown: str) -> str:
-    return markdown.rstrip() + ATTRIBUTION
 
 
 def get_markdown_for_path(
@@ -83,8 +79,9 @@ def get_markdown_for_path(
     full_doc = CachedDoc(
         path=document_path,
         title=title,
-        markdown=_append_attribution(full_markdown),
+        markdown=full_markdown,
         links=full_links,
+        attribution=ATTRIBUTION,
     )
 
     if cache_enabled:
@@ -118,6 +115,7 @@ def get_markdown_for_path(
     return CachedDoc(
         path=document_path,
         title=title,
-        markdown=_append_attribution(fragment_markdown),
+        markdown=fragment_markdown,
         links=fragment_links or full_links,
+        attribution=ATTRIBUTION,
     )

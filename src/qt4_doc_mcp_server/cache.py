@@ -15,6 +15,9 @@ class CachedDoc:
     title: str
     markdown: str
     links: list[dict[str, Any]]
+    # The page's license notice, or None; returned beside the Markdown, not
+    # in it.
+    attribution: str | None = None
 
 
 class LRUCache:
@@ -67,11 +70,20 @@ def md_store_read(base: Path, document_path: str) -> CachedDoc | None:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+    if not isinstance(meta, dict) or "attribution" not in meta:
+        return None  # stored with the notice in its Markdown: convert again
     title = str(meta.get("title", ""))
     links = meta.get("links") or []
     if not isinstance(links, list):
         links = []
-    return CachedDoc(path=document_path, title=title, markdown=markdown, links=links)
+    attribution = meta.get("attribution")
+    return CachedDoc(
+        path=document_path,
+        title=title,
+        markdown=markdown,
+        links=links,
+        attribution=attribution if isinstance(attribution, str) else None,
+    )
 
 
 def md_store_write(base: Path, document_path: str, doc: CachedDoc) -> None:
@@ -88,7 +100,7 @@ def md_store_write(base: Path, document_path: str, doc: CachedDoc) -> None:
         os.fsync(f.fileno())
 
     with open(tmp_meta, "w", encoding="utf-8") as f:
-        json.dump({"title": doc.title, "links": doc.links}, f)
+        json.dump({"title": doc.title, "links": doc.links, "attribution": doc.attribution}, f)
         f.flush()
         os.fsync(f.fileno())
 

@@ -20,7 +20,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 - **Fragment extraction** - Extract specific sections using `#fragment` syntax (`#details`, `#public-functions`, etc.)
 - **Pagination** - Control output size with `start_index` and `max_length` parameters
 - **Normalized links** - Internal links converted to root-relative local paths
-- **GFDL attribution** - Automatic licensing attribution appended
+- **GFDL attribution** - The Qt documentation's GFDL 1.3 notice, in `attribution`, not in the Markdown
 - **Section-only mode** - Return just the requested fragment without full page context
 
 ### Parameters
@@ -41,7 +41,7 @@ Read and convert specific Qt documentation pages to Markdown format.
 | `path` | string | Normalized root-relative local document path |
 | `markdown` | string | Converted Markdown content |
 | `links` | array | Local links use `text` and `path`; external links use `text` and `url` |
-| `attribution` | string | GFDL 1.3 license attribution |
+| `attribution` | string | GFDL 1.3 license notice, returned beside the Markdown |
 | `content_info` | object | Pagination metadata (only when truncated) |
 
 **`content_info` object** (appears when content is paginated):

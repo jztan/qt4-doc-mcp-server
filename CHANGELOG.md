@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- The license notice is returned only in `read_documentation`'s
+  `attribution` field, no longer also appended to the Markdown, where it
+  took tokens on every read and counted toward `total_length`. Cached pages
+  stored with it are converted again
 ### Fixed
 - `read_documentation` with `section_only` no longer returns the whole page
   when the fragment is not on it: a `FragmentNotFound` error says so
