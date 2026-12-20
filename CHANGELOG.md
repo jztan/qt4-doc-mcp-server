@@ -5,6 +5,179 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- A member query may be a pasted signature with a return type (`void
+  QWidget::resize(int w, int h)`) or add a kind word (`QObject destroyed
+  signal`, `QWidget windowTitle property`); `QObject constructor` and
+  `QObject destructor` name the constructor and destructor
+- Destructors are members: `QObject::~QObject` gives `#dtor.QObject`
+- A member may be spelled as words after or before its class: `QPainter
+  draw text` gives `qpainter.md#drawText` first, and `QWidget set window
+  title` the member setWindowTitle, when the index documents that member
+  for the class
+- A QML member written as QML code writes it is found on its type's page:
+  `Component.onCompleted` gives `#completed-signal`, `Layout.fillWidth`
+  `#fillWidth-attached-prop`, and an enum value listed in a property's
+  description, `Text.WordWrap`, that property (`#wrapMode-prop`)
+- C++ operators are members: `QString operator+=` and
+  `QString::operator[]` give the operator's `fragment` (`#operator-2b-eq`)
+- A title's slash, comma, single colon or lone dash need not be typed for an
+  exact match: `model view programming` finds "Model/View Programming"
+  first, and `animation basics example` "Animation: Basics Example"
+- A search result for a class page that inherits the queried member names
+  the page documenting it: `QPushButton clicked` gives `qpushbutton.md` with
+  `inherited_from: "qtwidgets/qabstractbutton.md#clicked"`, for Qt and QML
+  classes alike, even when `limit` or `scope` leaves that page out
+- A QML property change handler names its property: `TextInput
+  onTextChanged` gives `#text-prop` (a documented `textChanged` signal is
+  still found first)
+- A `Class::value` query naming a Qt enum value (`Qt::AlignLeft`,
+  `QAbstractSocket::ConnectedState`) gives the page documenting the enum
+  with its `fragment` (`#AlignmentFlag-enum`); the values have no anchors of
+  their own. Among pages named after the class, the one documenting the
+  member comes first: Qt 4's Qt namespace, not its QML Qt element
+- A QML signal handler names its signal: `MouseArea onClicked` gives
+  `#clicked-signal` in Qt 5/6, which anchor the signal (Qt 4 anchors
+  `#onClicked-signal`)
+- QML member queries may name the type with a leading "QML" (`QML ListView
+  currentIndex`, `QML ListView::currentIndex`) and a grouped property
+  (`Item anchors.fill`): the type's page gets the member's `fragment`
+  (`#anchors.fill-prop`), or its group's when the page does not link the
+  grouped property itself
+- Two-word `Class member` queries (`QWidget setGeometry`, `setGeometry
+  QWidget`: a capitalized class and a lower-case member) are treated like
+  `Class::member` when the index documents that member for the class, as an
+  anchor on its page or a link on its member list: the class reference ranks
+  first, followed by the page documenting the member with its `fragment`.
+  Other queries, such as `event loop` or `Qt event`, rank as plain words
+- MCP server instructions that name the documentation set and tell the model
+  to check its APIs with `search_documentation` before answering from memory
+- For a `Class::member` query, `search_documentation` places the page
+  documenting that member right after the class page, with the member's
+  `fragment` (`QWidget::setGeometry` gives `#geometry-prop` in Qt 4). For an
+  inherited member this is the base class page the class's member list links
+  to (`QPushButton::clicked` is documented by QAbstractButton). The member can
+  then be read directly with `read_documentation` and `section_only`. Such a
+  read of `#name` also returns the member's overloads (`#name-2`, ... in Qt
+  4, `#name-1`, ... in Qt 6) from the same section of the page; a numbered
+  fragment returns just that overload
+- A one-word `search_documentation` query naming a global function or macro
+  (`qobject_cast`, `Q_OBJECT`, `QStringLiteral`) places the class or header
+  page documenting it first, after any page named after the query in the
+  query's own case, with its `fragment` (`qDebug` gives the qDebug() function
+  before the QDebug class): such a name is an anchor on at most three pages
+- `QT_DOC_NAME` and `QT_DOC_DESCRIPTION` settings name the documentation set
+  in the MCP tool descriptions, so several server instances can be told apart
+- `section` and `page_type` fields on `search_documentation` results. A
+  section is the page's top-level documentation directory (`root` for pages at
+  the documentation root), so results from Qt 5/6 trees, which keep each
+  module in its own folder such as `qtcore/`, name their module
+- `scope` accepts a section name (case-insensitive) to search only that
+  section; invalid scopes list the available sections, and the search tool
+  description names them (all of them when there are ten or fewer, otherwise
+  their count and the largest few). A trailing `/` always names a directory,
+  so a folder called `all` is `all/`
+- `QT_DOC_SECTIONS` setting: semicolon-separated `section=description`
+  entries saying what each section covers, shown after the section's name in
+  the search tool description, so a model can tell which section to scope a
+  question to (e.g. `qtwidgets=C++ widget classes;qtquickcontrols=QML
+  controls` for Qt 6, whose widgets and QML controls cover the same
+  ground). Sections the index does not have are ignored with a warning
+- `QT_DOC_EXCLUDE` setting: comma-separated root-relative directories that
+  the search index build and Markdown warmup skip without walking them (e.g.
+  `qtquick3d,qtwebengine` for Qt 6 modules a project does not use), matched
+  without regard to case where the docs' file system ignores case.
+  The index and the warmup marker record the list, so after a change
+  `qt-doc-build-index`, `qt-doc-search` and startup with `PREINDEX_DOCS=true`
+  rebuild the index, and warmup runs again
+
+### Changed
+- Qt member summaries ("Public Functions", ...), property summaries and the
+  "Header: / Inherits:" table read as lists instead of Markdown tables with
+  an empty header row. The property summary, a list Qt splits into table
+  columns, was flattened into one table cell. Qt 4 signatures lose the
+  spaces inside their parentheses (`f(int x)`, not `f ( int x )`), in the
+  summaries and the member headings. A Qt 6 QWidget page is about 3,000
+  characters shorter
+- QML property, signal and method signatures read as one line instead of a
+  one-cell Markdown table: `**text** : [string](qml-string.md)
+  *(read-only)*`, keeping the type links, with Qt 4's `read-only` and
+  `default` and Qt 5/6's `[read-only, since 6.2]` labels after it (Qt 4
+  glued `read-only` to the name). A Qt 6 property group gives its heading
+  and one line per property
+- A search result with a fragment previews that member in `context`: the
+  start of its section, as `section_only` reads it, instead of the page's
+  best-matching passage, which was often another member. Only the HTML
+  around the anchor is parsed, a few milliseconds per result, and the
+  previews of a search are made in worker threads
+- Qt 4's All Functions index (`functions.html`) ranks below class references,
+  as member lists do: it names every class's functions
+- The license notice is returned only in `read_documentation`'s
+  `attribution` field, no longer also appended to the Markdown, where it
+  took tokens on every read and counted toward `total_length`. Cached pages
+  stored with it are converted again
+- `search_documentation` fills its results with pages that have any of the
+  query's words when too few have all of them, after those that do:
+  `deprecated QRegExp replacement` found one unrelated page in Qt 6, and now
+  also the QRegExp class and the Qt 6 porting guide
+- `read_documentation` accepts a path ending in `#fragment`, as links in the
+  Markdown are written, instead of rejecting it; an explicit `fragment` wins
+- The `read_documentation` description explains that paths come from search
+  results (flat in Qt 4, per module in Qt 5/6), how to continue a long page,
+  and how to read one class member with a fragment and `section_only`; its
+  path example no longer gives a Qt 5/6 path for every docset
+- `read_documentation` returns the `links` list only when called with
+  `include_links=True`, and then lists only the links in the returned part of
+  a page, each once, instead of every link of the page with every part. The
+  Markdown keeps its links either way. A part of a large class page (QWidget)
+  shrinks from about 129,000 to about 20,000 characters, or about 40,000 with
+  links
+- `read_documentation` with `section_only` converts only the section to
+  Markdown, not the whole page: reading one member of Qt 6's QWidget takes
+  about 0.5 s instead of 1 s
+- The search index stores each page's section, page type and entity name,
+  and its member anchors. **The index format version is now 2**; existing
+  indexes are reported as outdated, so rebuild them with `qt-doc-build-index`
+- Search ranking weights title matches above headings and body, ranks pages
+  whose title names exactly the queried class or topic first (`QML Item`
+  matches both the Qt 5/6 `Item QML Type` and the Qt 4 `QML Item Element`),
+  and demotes member lists (`-members`), obsolete and Qt 3 support pages,
+  and Qt 4 example file listings (`main.cpp Example File`), which
+  previously outranked class reference pages. `score` still decreases down
+  the results, so sorting by it keeps this order
+
+### Fixed
+- `read_documentation` with `section_only` reads a QML property, signal or
+  method (`qml-textinput.md#text-prop`) as its own item: QML members have no
+  heading, and the read returned the next heading's section instead, or
+  nothing (in Qt 4.8, 806 of 837 QML anchors; in Qt 6.10, 3,415 of 7,804)
+- A `section_only` read of a heading followed by a block that opens with a
+  heading of its level stops there: Qt's `#public-functions` summary ran on
+  through the detailed description and every member's documentation
+- `read_documentation` with `section_only` no longer returns the whole page
+  when the fragment is not on it. A member documented there under another
+  anchor is returned from that section (`#geometry` in Qt 6 and
+  `#setGeometry` in Qt 4 read `#geometry-prop`), with the anchor in the
+  result's `fragment`; otherwise a `FragmentNotFound` error says so and, for
+  an inherited member, names the page documenting it
+- `read_documentation` of a path with no page names the indexed pages with
+  that file name (`qwidget.md` gives `qtwidgets/qwidget.md` in Qt 6) instead
+  of the local file it looked for
+- `search_documentation` no longer fails with FTS5 syntax errors on ordinary
+  queries such as `QTcpSocket::readyRead` or `run a script from C++`: plain
+  queries are matched as quoted terms (all terms, then any term), while
+  queries using FTS5 syntax still run as written and fall back to plain terms
+  if they do not parse
+- Rebuilding the search index no longer deletes the current index first: the
+  new index is built in a temporary file and swapped in when complete, so
+  searches keep working during a rebuild, a failed rebuild keeps the old
+  index, and stale WAL files cannot be applied to the new one; a rebuild
+  that cannot replace an index another process holds open (Windows) says so
+- `read_documentation` with `section_only` returns the shared description of
+  Qt 6 members whose overloads are grouped under one heading
+  (`div.fngroup`), and the section before such a group no longer runs into it
+
 ## [0.7.0] - 2026-07-20
 ### Added
 - Docker support: multi-stage Dockerfile (non-root, healthcheck), docker-compose

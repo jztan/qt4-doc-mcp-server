@@ -27,7 +27,7 @@ from .config import (
     validate_settings,
 )
 from .server import ensure_tools_loaded, mcp
-from .tools import configure_from_settings
+from .tools import configure_from_settings, describe_docset
 
 
 logger = logging.getLogger(__name__)
@@ -86,9 +86,10 @@ def run(argv: list[str] | None = None) -> None:
     if settings.preindex_docs:
         try:
             from .cli import build_index_main
-            from .search import index_is_current
+            from .search import index_matches_settings
 
-            if not index_is_current(index_db_path(settings)):
+            # Also rebuild when QT_DOC_EXCLUDE changed since the last build.
+            if not index_matches_settings(index_db_path(settings), settings.exclude_dirs):
                 logger.info("PREINDEX_DOCS=true: building search index before start...")
                 rc = build_index_main([])
                 if rc != 0:
@@ -109,6 +110,9 @@ def run(argv: list[str] | None = None) -> None:
                 logger.warning("Markdown preconversion exited with code %s", rc)
         except Exception as e:
             logger.warning("Markdown preconversion failed: %s", e)
+
+    # After any index build, so sections of a fresh index are described.
+    describe_docset(settings)
 
     level = settings.mcp_log_level.upper()
     logging.basicConfig(level=getattr(logging, level, logging.WARNING))
